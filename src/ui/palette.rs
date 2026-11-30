@@ -96,9 +96,11 @@ pub fn apply(palette: Palette) {
 /// 配色选择器上的小色块：各套配色自己的主色（浅色 / 深色各一档）。
 ///
 /// 这里必须写死色值而不是从 `theme()` 取：色块要同时展示**别的**配色长什么
-/// 样，取当前主题的主色会让四个方块变成一个颜色。
+/// 样，取当前主题的主色会让五个方块变成一个颜色。
 pub fn swatch(palette: Palette) -> AdaptiveColor {
     match palette {
+        // 默认这套的主色就是 shadcn 的中性色：浅色下近黑、深色下近白。
+        Palette::Default => AdaptiveColor::rgb(0x333333, 0xfafafa),
         Palette::Cyber => AdaptiveColor::rgb(0x0891b2, 0x22d3ee),
         Palette::Matrix => AdaptiveColor::rgb(0x059669, 0x22e06a),
         Palette::Ember => AdaptiveColor::rgb(0xea580c, 0xfb923c),
@@ -109,6 +111,7 @@ pub fn swatch(palette: Palette) -> AdaptiveColor {
 /// 一套配色对应的 JSON 源文件（编译期嵌进 exe，发布时不用带 `themes/`）。
 fn source(palette: Palette) -> &'static str {
     match palette {
+        Palette::Default => include_str!("../../themes/default.json"),
         Palette::Cyber => include_str!("../../themes/cyber.json"),
         Palette::Matrix => include_str!("../../themes/matrix.json"),
         Palette::Ember => include_str!("../../themes/ember.json"),

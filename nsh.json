@@ -6,7 +6,7 @@
   "nsh": ">=0.7, <0.8",
   "rust": ".",
   "root": "App",
-  "theme": "themes/cyber.json",
+  "theme": "themes/default.json",
   "appearance": "system",
   "icon": "assets/icon.png",
   "window": {

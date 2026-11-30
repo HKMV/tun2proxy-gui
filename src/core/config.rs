@@ -509,8 +509,10 @@ impl ThemeSetting {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Palette {
-    /// 赛博青：深空蓝 + 青色直连 / 紫色代理（第一版控台的配色）。
+    /// nsh 的默认主题（shadcn/ui 的中性色）：浅底深字，直连蓝、代理紫。
     #[default]
+    Default,
+    /// 赛博青：深空蓝 + 青色直连 / 紫色代理（第一版控台的配色）。
     Cyber,
     /// 矩阵绿：近黑 + 荧光绿，像终端里跑出来的。
     Matrix,
@@ -521,11 +523,18 @@ pub enum Palette {
 }
 
 impl Palette {
-    pub const ALL: [Palette; 4] = [Self::Cyber, Self::Matrix, Self::Ember, Self::Aurora];
+    pub const ALL: [Palette; 5] = [
+        Self::Default,
+        Self::Cyber,
+        Self::Matrix,
+        Self::Ember,
+        Self::Aurora,
+    ];
 
     /// 配置文件里存的名字，同时也是 `themes/<id>.json` 的文件名。
     pub fn id(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::Cyber => "cyber",
             Self::Matrix => "matrix",
             Self::Ember => "ember",
@@ -538,16 +547,18 @@ impl Palette {
     /// 认不出来就回到默认那套：手工改错的配置文件不该让程序起不来。
     pub fn from_id(id: &str) -> Self {
         match id.trim().to_ascii_lowercase().as_str() {
+            "cyber" => Self::Cyber,
             "matrix" => Self::Matrix,
             "ember" => Self::Ember,
             "aurora" => Self::Aurora,
-            _ => Self::Cyber,
+            _ => Self::Default,
         }
     }
 
     /// 界面上的名字。
     pub fn label(self) -> &'static str {
         match self {
+            Self::Default => t("默认", "Default"),
             Self::Cyber => t("赛博青", "Cyber"),
             Self::Matrix => t("矩阵绿", "Matrix"),
             Self::Ember => t("熔岩橙", "Ember"),
