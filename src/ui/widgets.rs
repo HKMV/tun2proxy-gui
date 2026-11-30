@@ -150,12 +150,19 @@ fn field_with(
         .items_start()
         .gap_4()
         .child(
-            view().w(px(140.0)).pt_2().child(
-                text(label)
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || theme().foreground),
-            ),
+            // 标签列与控件同高再垂直居中：写死 `pt_2` 是拿 8dp 去凑 36dp 控件
+            // 里的文本基线，字体一换就偏；盒子和控件等高之后两边都按同一个
+            // 中心对齐。控件比 36dp 高时（多行输入）标签仍贴顶，正好对上首行。
+            view()
+                .w(px(140.0))
+                .h(px(CONTROL_H))
+                .justify_center()
+                .child(
+                    text(label)
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().foreground),
+                ),
         )
         .child(
             view()
@@ -180,9 +187,13 @@ pub fn text_field(
     enabled: bool,
     on_change: impl Fn(String) + 'static,
 ) -> View {
+    // 高度给到控件高减掉外壳的顶部留白（见 `field_box`）：
+    // nsh 把单行文本在**它的内容框**里居中（`inset = (高 − 行高) / 2`），
+    // 固定 20dp 时行高几乎占满 20dp，居中量被吃成 0，文字直接贴在输入框
+    // 上沿——这是占位提示看起来「没居中」的来源。
     let mut area = input()
         .w_full()
-        .h(px(20.0))
+        .h(px(CONTROL_H - 4.0))
         .text_sm()
         .text_color(move || {
             if enabled {
@@ -249,6 +260,12 @@ fn field_box(enabled: bool) -> View {
         .border_1()
         .border_color(move || theme().input)
         .focus_within(|this| this.border_color(theme().ring))
+        // nsh 的默认方向是 column（React Native 口径，不是 CSS 的 row）：
+        // `items_center` 在 column 里管的是**水平**居中，主轴（垂直）得另给。
+        // 垂直这一档不用 `justify_center`：拿它居中之后文字仍然比框中心高
+        // 7dp（实测 620..655 的框里，文字落在 625..635），所以改成「顶部留
+        // 2dp + 输入框占满剩下的高度」，实测文字中心落在框中心 ±1dp。
+        .pt(px(2.0))
         .items_center()
 }
 
