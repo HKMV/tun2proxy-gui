@@ -31,7 +31,7 @@ use nsh_core::prelude::*;
 use crate::core::APP_VERSION;
 use crate::core::config::{CloseAction, Palette, ThemeSetting};
 use crate::core::engine::{Status, Update};
-use crate::core::i18n::{LangSetting, t};
+use crate::core::i18n::{LangSetting, t, tf};
 use crate::core::logs::LogKind;
 use crate::core::paths;
 use crate::core::single_instance;
@@ -843,7 +843,7 @@ fn dashboard(live: Signal<Live>, page: Signal<Page>, ui: Ui) -> impl IntoElement
                     view()
                         .flex_row()
                         .gap_3()
-                        .child(split_card())
+                        .child(stats_card(ui))
                         .child(env_card()),
                 )
                 .child(log_preview_card(live, page)),
@@ -1212,28 +1212,95 @@ fn traffic_plot(live: Signal<Live>) -> AnyElement {
         .into_element()
 }
 
-/// 分流策略卡：两条路各自的颜色与含义。
-fn split_card() -> impl IntoElement {
-    card(
-        t("分流策略", "Split routing"),
-        t(
-            "每个连接按规则判一次，命中就直连，其余走上游代理。",
-            "Each connection is classified once: matches go direct, the rest use the upstream proxy.",
-        ),
-        view()
-            .flex_col()
-            .gap_2()
-            .child(rule_row(
-                t("国内 IP 与域名", "China IPs and domains"),
-                t("直连", "Direct"),
-                direct_color(),
-            ))
-            .child(rule_row(
-                t("其余流量", "Everything else"),
-                t("上游代理", "Upstream proxy"),
-                proxy_color(),
-            )),
-    )
+/// 运行参数卡：这套配置真正会拿什么值去启动。
+///
+/// 三个值都能在别处改（适配器与最大会话数在「代理配置」的编辑页，绕过地址在
+/// 「网络与绕过」），仪表盘上这张只是速览——gpui 那版有一张同样用途的卡，重做
+/// 仪表盘时漏掉了。
+fn stats_card(ui: Ui) -> impl IntoElement {
+    card_shell()
+        .flex_1()
+        .gap_3()
+        .child(card_head(
+            t("运行参数", "Run-time settings"),
+            Some(
+                t(
+                    "这三个值决定了隧道怎么起，改它们去对应的设置页。",
+                    "These decide how the tunnel starts; change them on the matching settings page.",
+                )
+                .to_string(),
+            ),
+            view(),
+        ))
+        .child(dynamic(move || {
+            // 和「当前配置」卡共用同一个信号：改配置、换配置都会让它重建。
+            let _ = ui.profiles.revision();
+            stats_body()
+        }))
+}
+
+/// 三行只读参数：适配器、最大会话数、绕过地址条数。
+fn stats_body() -> AnyElement {
+    let Some(config) = state::config() else {
+        return view().into_element();
+    };
+    let Some(profile) = config.profiles.get(config.active) else {
+        return view().into_element();
+    };
+    // 名字留空不是「没填」，而是「每次启动随机」——空字符串在这里说不通。
+    let adapter = if profile.tun_name.trim().is_empty() {
+        t("每次启动随机", "Random each start").to_string()
+    } else {
+        profile.tun_name.trim().to_string()
+    };
+    let bypass = profile
+        .bypass
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+
+    view()
+        .flex_col()
+        .gap_2()
+        .child(stat_line(
+            icons::LAYERS,
+            t("网络适配器", "Network adapter"),
+            adapter,
+        ))
+        .child(stat_line(
+            icons::MIXER,
+            t("最大会话数", "Max sessions"),
+            profile.max_sessions.to_string(),
+        ))
+        .child(stat_line(
+            icons::SEWING_PIN,
+            t("绕过地址", "Bypass addresses"),
+            tf(t("{count} 条", "{count}"), &[("count", &bypass.to_string())]),
+        ))
+        .into_element()
+}
+
+/// 参数行：图标 + 名称靠左、值贴右（和「运行环境」的路径行同一套排版）。
+fn stat_line(markup: &'static str, label: &'static str, value: String) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(icons::icon(markup, 14.0, move || {
+            theme().muted_foreground
+        }))
+        .child(
+            text(label)
+                .text_xs()
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(view().flex_1())
+        .child(
+            text(value)
+                .text_xs()
+                .truncate()
+                .text_color(move || theme().secondary_foreground),
+        )
 }
 
 /// 运行环境卡：三份真实路径，启动排障时要看。
@@ -2420,27 +2487,6 @@ fn card(title: &'static str, hint: &'static str, rows: impl IntoElement) -> impl
         .gap_3()
         .child(card_head(title, Some(hint.to_string()), view()))
         .child(rows)
-}
-
-/// 规则行：颜色点 + 谁 + 走向。
-fn rule_row(who: &'static str, target: &'static str, accent: AdaptiveColor) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(dot(accent, 6.0, false))
-        .child(
-            text(who)
-                .text_xs()
-                .text_color(move || theme().secondary_foreground),
-        )
-        .child(view().flex_1())
-        .child(
-            text(target)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(accent),
-        )
 }
 
 /// 路径行：一行放下「名字 + 路径」（过长截断）。
