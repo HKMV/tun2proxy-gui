@@ -2,7 +2,7 @@
 
 **English** | [中文](README.md)
 
-A cross-platform desktop front end for [tun2proxy](https://github.com/tun2proxy/tun2proxy), written in Rust. The UI is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) (Zed's GPU-rendered UI framework) and gpuikit (a shadcn-style component library for GPUI) — no WebView. Colours, radii and control metrics all come from gpuikit's own themes (Catppuccin, with Light / Dark / Follow-system).
+A cross-platform desktop front end for [tun2proxy](https://github.com/tun2proxy/tun2proxy), written in Rust. The UI is built on nsh (Native Shell: unstyled native components plus an engine, drawn with Direct2D) with no WebView; the look is nsh's default shadcn/ui neutral theme (light / dark / follow the system), with every colour and radius taken from the theme tokens in `themes/default.json`.
 
 The layout and interaction model were inspired by [Paper-Dragon/tun2proxy-gui](https://github.com/Paper-Dragon/tun2proxy-gui), then rebuilt around "multiple proxy profiles + one-click start/stop".
 
@@ -29,7 +29,7 @@ The layout and interaction model were inspired by [Paper-Dragon/tun2proxy-gui](h
 - **Pre-flight before start**: pressing "Start" runs the same handshake probe first. If the proxy is unreachable the app explains why in a dialog and does **not** launch the core, instead of spawning a tun2proxy that is bound to fail.
 - **Visible progress when starting or stopping**: the next frame after pressing "Start" / "Stop" dims the whole window with a spinner and one line naming the step being waited on (probe, clearing leftover adapters, starting the splitter, launching the child), and it stays until the action has an outcome. The sidebar button is greyed out meanwhile, so a double click cannot start two pre-checks.
 - **Chinese and English UI**: pick "Follow system / 中文 / English" in Settings —or click the "Language" cell at the bottom of the sidebar — applied immediately. Every string lives in code as `t("中文", "English")`, so there is no separate translation file to maintain.
-- **Live traffic and routing**: one dashboard card holds three line charts (down traffic, up traffic, routing), all covering the last two minutes on a shared time axis with vertical units. Traffic is split by direction because up and down differ by orders of magnitude — sharing one axis would flatten uploads onto the baseline — and each chart stacks direct and proxied bytes into two bands (measured by the splitter itself, with per-lane up/down rates in the legend). The routing chart carries direct / proxied / failed counters you can expand into a per-connection list.
+- **Live traffic and routing**: two stacked column charts on the dashboard (nsh's own `plot` component). Live traffic is one column per second over the last two minutes, direct at the bottom and proxied on top, so the total height is that second's download; routing is one column per two seconds, stacked by direct / proxied / failed. The legends carry the current rates and this run's counters, and the Program page lists every decision.
 - **System tray**: a tray icon is always present, with a tooltip that follows the service state. Its context menu can start, stop, show the window or quit; double-clicking the icon brings the window back.
 - **Automatic elevation**: on Windows, if the app is not running as administrator it asks and then relaunches itself through UAC. On macOS/Linux it explains that root is required (on Linux you can enable "no root" mode to run inside a user namespace instead).
 
@@ -136,6 +136,18 @@ cargo build --release
 The binary lands in `target/release/tun2proxy-gui` (`tun2proxy-gui.exe` on Windows).
 
 The release profile is tuned for **size**, not build time (see `[profile.release]` in `Cargo.toml`): `opt-level = "s"` + `lto = "fat"` + `codegen-units = 1` + `panic = "abort"` + `strip = "symbols"`. On Windows the exe drops from 14.9 MB to 7.6 MB and the packaged zip from 5.9 MB to 3.5 MB. It costs a few minutes of full release build time (incremental rebuilds only relink), and `panic = "abort"` means `cargo test --release` no longer works — run `cargo test` with the default dev profile.
+
+Most of what is left depends on nsh's default features. `nsh-base` / `nsh-platform-windows` default to pulling in the editor, syntax highlighting, the terminal, math typesetting, the JS engine, webview, audio and **wgpu**, none of which this UI needs, so both dependencies drop their default features (see the comment in `Cargo.toml`): **the exe went from 19.3 MB to 7.1 MB**. Without wgpu the platform draws through Direct2D; the look is the same and the per-second dashboard repaint costs less CPU (measured over 10 idle seconds: 6.1% vs 9.7% of one core).
+
+Two opt-in features and one drawing dependency came back afterwards; each step is measured on a release build:
+
+| Step | exe |
+|------|-----|
+| default features off (previous step) | 7,745,024 B (7.39 MiB) |
+| + `nsh-base/plot` (the two charts use the component) + the icon module | 8,056,320 B (7.68 MiB) |
+| + `nsh-platform-windows/svg` (icons rasterised by resvg) | 10,264,576 B (9.79 MiB) |
+
+Icons are the only thing in the UI that needs SVG rendering: `assets/icons/*.svg` (Radix Icons, MIT) are embedded with `include_str!` and rasterised at runtime by `nsh-core/svg` (resvg), with `currentColor` following the theme's foreground. resvg alone costs +2.11 MiB; if that is too much, the icons can be pre-rendered to PNG at build time (resvg as a build dependency, only PNGs embedded) at the price of no longer following the theme colour.
 
 Dependencies:
 

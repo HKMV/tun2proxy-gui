@@ -2,7 +2,7 @@
 
 [English](README.en.md) | **中文**
 
-tun2proxy 的跨平台桌面图形前端，用 Rust 编写。界面基于 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)（Zed 的 GPU 渲染 UI 框架）和 gpuikit（shadcn 风格的 GPUI 组件库），不依赖 WebView；配色、圆角、控件尺度全部取自 gpuikit 自带的主题（Catppuccin，浅色 / 深色 / 跟随系统三选一）。
+tun2proxy 的跨平台桌面图形前端，用 Rust 编写。界面基于 nsh（Native Shell：无样式的原生基础组件 + 引擎，Direct2D 绘制），不依赖 WebView；观感走 nsh 默认的那套 shadcn/ui 中性色主题（浅色 / 深色 / 跟随系统），配色与圆角全部取自 `themes/default.json` 的主题 token。
 
 界面层级与交互参考了 [Paper-Dragon/tun2proxy-gui](https://github.com/Paper-Dragon/tun2proxy-gui)，并按「多套代理配置 + 一键启停」重做了布局。
 
@@ -30,7 +30,7 @@ tun2proxy 的跨平台桌面图形前端，用 Rust 编写。界面基于 [GPUI]
 - **启停有明确的等待反馈**：按下「启动 / 停止」的下一帧整窗压一层遮罩 + 转圈，写明正在等哪一步（探上游、清残留网卡、起分流器、拉子进程），等这次启停有了结论才撤；这期间侧栏那颗按钮置灰，避免连点起两条检测线程。
 - **中英文界面**：设置里可选「跟随系统 / 中文 / English」，侧栏底部也有一行「语言」可以点着切，切换立即生效。代码里每条文案都是 `t("中文", "English")`，没有单独的翻译文件要维护。
 - **浅色 / 深色 / 跟随系统**：设置里三选一，侧栏底部还有一行「外观」可以点一下直接换（三档循环），两处都立即生效并落盘；「跟随系统」读 Windows 的浅色设置，原生标题栏一起跟着变。
-- **实时流量与连接去向**：仪表盘首屏一张卡里三张折线图（下行流量、上行流量、连接去向），都是最近 2 分钟、时间轴对齐、带纵向单位。流量按方向拆成两张，每张再按「直连 / 代理」堆叠成两条色带（数据来自分流器的实际收发字节）：上下行差着两个数量级，合成一张会把上行压成贴着底边的一根线，所以各自按自己的峰值定纵轴。图例给出两条路各自的上下行速率；连接去向图下面是直连 / 走代理 / 失败的计数，点开还能看逐条判定。
+- **实时流量与连接去向**：仪表盘两张堆叠柱状图（nsh 的 `plot` 组件）：实时流量是最近两分钟、每秒一根，直连在下、代理在上，两段加起来就是这一秒的总下行；连接去向是最近两分钟、每 2 秒一根，按直连 / 代理 / 失败三段堆叠。两边的图例都给出当前速率与累计计数，点开「程序与日志」还能看逐条判定。
 - **系统托盘**：托盘图标常驻，提示文字跟着运行状态变；右键菜单可启动 / 停止 / 显示窗口 / 退出，双击图标唤回窗口。
 - **自动提权**：Windows 上检测到没有管理员权限时，询问后用 UAC 重新拉起自己；macOS/Linux 需要 root 时会给出提示（Linux 可开启「免 root」用用户命名空间运行）。
 
@@ -140,6 +140,16 @@ cargo build --release
 release profile 是按**体积**调的，不是按编译时间（见 `Cargo.toml` 的 `[profile.release]`）：`opt-level = "s"` + `lto = "fat"` + `codegen-units = 1` + `panic = "abort"` + `strip = "symbols"`。代价是全量 release 编译要几分钟到十几分钟（增量只重链一次）；另外 `panic = "abort"` 让 `cargo test --release` 不可用，跑测试请用默认的 dev 配置 `cargo test`。
 
 体积还有一大半取决于 nsh 的默认特性。nsh 的 `nsh-base` / `nsh-platform-windows` 默认会把编辑器、语法高亮、终端、数学公式、JS 引擎、webview、音频和 **wgpu** 全拉进来，这个界面一个都不用，所以两个依赖都关掉了默认特性（见 `Cargo.toml` 里那段注释）：**exe 从 19.3 MB 降到 7.1 MB**。关掉 wgpu 之后的绘制走平台层自带的 Direct2D，观感一样，仪表盘每秒重绘的 CPU 占用还更低（实测 10 秒空闲：CPU 绘制 6.1% / wgpu 9.7% 单核）。
+
+之后又按需开了两个空特性与一个绘制依赖，体积分档如下（release，逐次实测）：
+
+| 版本 | exe |
+|------|-----|
+| 关掉默认特性（上一档） | 7,745,024 B（7.39 MiB） |
+| + `nsh-base/plot`（两张图改用组件）+ 图标模块 | 8,056,320 B（7.68 MiB） |
+| + `nsh-platform-windows/svg`（图标由 resvg 光栅化） | 10,264,576 B（9.79 MiB） |
+
+图标是界面里唯一需要 SVG 渲染的地方：`assets/icons/*.svg`（Radix Icons，MIT）用 `include_str!` 编进 exe，运行时由 `nsh-core/svg`（resvg）光栅化，`currentColor` 跟着主题前景色走。resvg 一家占了 +2.11 MiB——不想付这份代价，可以把图标改成构建期预渲染的 PNG（构建依赖用 resvg，exe 只嵌 PNG），代价是图标颜色不能再跟随主题。
 
 依赖说明：
 
