@@ -567,7 +567,7 @@ fn update_card(ui: SplitUi, live: Signal<Live>) -> impl IntoElement {
             t("清单更新", "List updates"),
             Some(
                 t(
-                    "内置清单随程序发布；也可以从这里从 APNIC 与 v2fly 重新拉一份，更新后重启隧道生效。",
+                    "内置清单随程序发布；也可以从这里用 APNIC 与 v2fly 重新拉一份，更新后重启隧道生效。",
                     "The lists ship with the app; you can also pull a fresh copy from APNIC and v2fly here. A restart applies it.",
                 )
                 .to_string(),
