@@ -17,6 +17,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use nsh_base::button;
 use nsh_base::plot::{BandScale, Scale, bar, plot};
 use nsh_base::theme;
 use nsh_core::element::{RowAccessor, Rows};
@@ -50,8 +51,12 @@ use super::{
     icons, network, palette, profile, split, state, widgets,
 };
 
-/// 左侧导航宽度。
-const RAIL_WIDTH: f32 = 196.0;
+/// 侧边栏展开时的宽度：够放「图标 + 标签」和底部那两格。
+const RAIL_WIDE: f32 = 200.0;
+/// 收起后的图标栏宽度：一列 40dp 的方形格子 + 左右各 8dp。
+const RAIL_NARROW: f32 = 56.0;
+/// 收起态每个格子的边长（导航、启停、外观、语言同形）。
+const RAIL_CELL: f32 = 40.0;
 /// 导航行高：shadcn 侧边栏的 `h-8`，行间 4dp。
 const NAV_ROW_HEIGHT: f32 = 32.0;
 /// 流量图的高度（不含图例与刻度）。
@@ -98,9 +103,15 @@ struct Ui {
     profiles: profile::ProfileUi,
     splits: split::SplitUi,
     networks: network::NetworkUi,
-    /// 当前配色（`themes/*.json`）与明暗偏好：入口在「程序与日志」页的界面卡。
+    /// 当前配色（`themes/*.json`）与明暗偏好：顶部两格是它们的快捷入口，
+    /// 「程序与日志」页的界面卡是完整设置。
     palette: Signal<Palette>,
     theme: Signal<ThemeSetting>,
+    /// 侧边栏是否收起成图标栏。只影响这一条侧栏的宽度与排布，不藏功能。
+    collapsed: Signal<bool>,
+    /// 本地校验的错误（「还没下载 tun2proxy」这种）。侧栏那颗启停按钮和仪表盘
+    /// 的启动按钮共用同一条提示，所以信号挂在 Ui 上。
+    error: Signal<Option<String>>,
     /// 整窗重建的计数器：切界面语言时 +1。
     ///
     /// 颜色走响应式的 `theme()`，改一个 token 全窗自己换；界面文字不是——
@@ -141,6 +152,8 @@ pub fn shell() -> impl IntoElement {
         networks: network::NetworkUi::new(),
         palette,
         theme: theme_setting,
+        collapsed: signal(false),
+        error,
         rebuild,
         page_scroll: element_ref(),
     };
@@ -165,7 +178,7 @@ pub fn shell() -> impl IntoElement {
             view()
                 .size_full()
                 .flex_row()
-                .child(rail(page, live))
+                .child(rail(page, live, ui))
                 .child(content(page, live, error, ui))
                 // 启停蒙版：整窗盖住，带 spinner 和「在等哪一步」的文案。
                 .child(busy_mask(live))
@@ -317,45 +330,363 @@ fn configure_window() {
     current_window().set(attributes);
 }
 
-/// 左侧导航 + 底部的内核版本。
-fn rail(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
+/// 左侧边栏：品牌 + 内核版本 + 导航 + 状态 / 启停 / 外观 / 语言。
+///
+/// 侧栏是整个界面唯一「常驻」的区域：切到任何一页都能看到当前状态、都能直接
+/// 启动或停止，不必先回仪表盘。信息按重要性从上往下排：我是谁 → 内核哪一版
+/// → 我在哪一页 → 现在什么状态 → 界面长什么样。
+///
+/// 两种形态，宽度只差一个信号：展开（[`RAIL_WIDE`]）是「图标 + 文字」，收起
+/// （[`RAIL_NARROW`]）只剩一列 40dp 的图标。收起只省地方，不藏功能——导航、
+/// 状态点、启停、外观、语言都还在原位，文字信息由无障碍标签交代。
+fn rail(page: Signal<Page>, live: Signal<Live>, ui: Ui) -> impl IntoElement {
+    dynamic(move || {
+        if ui.collapsed.get() {
+            rail_narrow(page, live, ui).into_element()
+        } else {
+            rail_wide(page, live, ui).into_element()
+        }
+    })
+}
+
+/// 展开态。
+fn rail_wide(page: Signal<Page>, live: Signal<Live>, ui: Ui) -> impl IntoElement {
     view()
-        .w(px(RAIL_WIDTH))
+        .w(px(RAIL_WIDE))
         .h_full()
         .flex_col()
         .gap_1()
-        .p_3()
+        .p_2()
         .bg(move || theme().sidebar)
         .border_r_1()
         .border_color(move || theme().sidebar_border)
+        .child(brand_row(ui))
+        .child(core_line(live))
+        .child(view().h(px(6.0)))
+        .children(Page::ALL.iter().map(move |item| nav_item(*item, page, false)))
+        .child(view().flex_1())
+        .child(hairline())
+        .child(status_row(live, ui))
+        .child(appearance_row(ui))
+}
+
+/// 收起态：只剩一列图标。
+fn rail_narrow(page: Signal<Page>, live: Signal<Live>, ui: Ui) -> impl IntoElement {
+    view()
+        .w(px(RAIL_NARROW))
+        .h_full()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .py_2()
+        .bg(move || theme().sidebar)
+        .border_r_1()
+        .border_color(move || theme().sidebar_border)
+        .child(rail_cell(widgets::icon_button(
+            icons::PANEL_LEFT,
+            move || theme().muted_foreground,
+            t("展开侧边栏", "Expand sidebar"),
+            move || ui.collapsed.set(false),
+        )))
+        .child(view().h(px(2.0)))
+        .children(Page::ALL.iter().map(move |item| nav_item(*item, page, true)))
+        .child(view().flex_1())
+        // 收起态放不下状态文字，只剩一个色点：颜色就是全部信息，它必须和
+        // 展开态、托盘用同一套色。文字由悬停提示补上。
+        .child(dynamic(move || {
+            let snapshot = live.get();
+            let active = snapshot.is_active();
+            view()
+                .h(px(RAIL_CELL))
+                .items_center()
+                .justify_center()
+                .tooltip(widgets::hint(snapshot.status_label()))
+                .child(dot(if active { ok_color() } else { warn_color() }, 8.0, !active))
+        }))
+        .child(hairline())
+        .child(dynamic(move || {
+            let snapshot = live.get();
+            rail_cell(action_icon(snapshot.is_active(), snapshot.is_busy(), ui))
+        }))
+        .child(rail_cell(widgets::icon_button(
+            theme_icon(ui.theme.get()),
+            move || theme().muted_foreground,
+            t("切换界面外观", "Cycle the appearance"),
+            move || cycle_theme(ui),
+        )))
+        .child(rail_cell(widgets::icon_button(
+            icons::GLOBE,
+            move || theme().muted_foreground,
+            t("切换界面语言", "Cycle the language"),
+            move || cycle_language(ui),
+        )))
+}
+
+/// 品牌行：程序名 + 前端版本 + 收起按钮。
+fn brand_row(ui: Ui) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .pt_1()
         .child(
-            view().px_2().pb_1().child(
-                text(t("导航", "NAVIGATION"))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || theme().muted_foreground),
-            ),
-        )
-        .child(
-            Page::ALL
-                .iter()
-                .map(move |page_item| nav_item(*page_item, page)),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text("Tun2Proxy GUI")
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    text(format!("v{APP_VERSION}"))
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(move || theme().muted_foreground),
+                ),
         )
         .child(view().flex_1())
-        .child(rail_footer(live))
+        .child(widgets::icon_button(
+            icons::PANEL_LEFT,
+            move || theme().muted_foreground,
+            t("收起侧边栏", "Collapse sidebar"),
+            move || ui.collapsed.set(true),
+        ))
+}
+
+/// 内核版本：界面用的是哪一版 tun2proxy。
+///
+/// 和品牌行上那个前端版本是两件事：内核可以随时「检查更新」换掉，前端版本
+/// 只在装新程序时变。
+fn core_line(live: Signal<Live>) -> impl IntoElement {
+    dynamic(move || {
+        let snapshot = live.get();
+        view().px_1().child(
+            text(tr_format!(
+                "tun2proxy {}",
+                "tun2proxy {}",
+                snapshot.binary_label()
+            ))
+            .text_xs()
+            .tabular_nums()
+            .text_color(move || theme().muted_foreground),
+        )
+    })
+}
+
+/// 底部状态行：状态点 + 状态文字 + 常驻的启停按钮。
+fn status_row(live: Signal<Live>, ui: Ui) -> impl IntoElement {
+    dynamic(move || {
+        let snapshot = live.get();
+        let active = snapshot.is_active();
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_1()
+            // 提示只挂在状态点上：挂到整行上，悬停启停按钮时两个气泡会一起冒。
+            .child(
+                view()
+                    .items_center()
+                    .tooltip(widgets::hint(snapshot.status_label()))
+                    .child(dot(if active { ok_color() } else { warn_color() }, 8.0, !active)),
+            )
+            .child(
+                view().flex_1().overflow_hidden().child(
+                    text(snapshot.status_label())
+                        .text_sm()
+                        .truncate()
+                        .text_color(move || theme().sidebar_foreground),
+                ),
+            )
+            .child(action_icon(active, snapshot.is_busy(), ui))
+    })
+}
+
+/// 侧栏那颗启停按钮：一个 32dp 的图标按钮，忙时置灰、点不动。
+///
+/// 不给它铺主色底：整条侧栏最重的色块该是导航的选中项，启停是常驻的快捷
+/// 入口，抢了那条视线就本末倒置了。
+fn action_icon(active: bool, busy: bool, ui: Ui) -> View {
+    widgets::icon_button_maybe(
+        if active { icons::STOP } else { icons::PLAY },
+        move || theme().sidebar_foreground,
+        if active {
+            t("停止", "Stop")
+        } else {
+            t("启动", "Start")
+        },
+        !busy,
+        move || toggle_from_sidebar(ui.error),
+    )
+}
+
+/// 侧栏启停的判断与仪表盘那颗按钮完全一致：忙时不动，运行中就停。
+fn toggle_from_sidebar(error: Signal<Option<String>>) {
+    let snapshot = Live::now();
+    if snapshot.is_busy() {
+        return;
+    }
+    if snapshot.is_active() {
+        state::stop();
+        return;
+    }
+    match state::start() {
+        Ok(()) => error.set(None),
+        Err(message) => error.set(Some(message)),
+    }
+}
+
+/// 底部并排两格：外观（三档循环）与语言。
+///
+/// 「程序与日志」页的界面卡里也有完整的明暗 / 语言选择，这一行是**快捷入口**：
+/// 换个主题、换种语言看看本来就是随手的事，不该先翻到那一页；
+/// 两件事并排、各占一半，格子里只放图标 + 当前值。
+fn appearance_row(ui: Ui) -> impl IntoElement {
+    dynamic(move || {
+        let setting = ui.theme.get();
+        let language = state::config()
+            .map(|config| config.language)
+            .unwrap_or_default();
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .child(appearance_cell(
+                theme_icon(setting),
+                setting.label(),
+                t(
+                    "点击切换界面外观（浅色 / 深色 / 跟随系统）",
+                    "Click to cycle the theme (light / dark / system)",
+                ),
+                move || cycle_theme(ui),
+            ))
+            .child(appearance_cell(
+                icons::GLOBE,
+                language.label(),
+                t(
+                    "点击切换界面语言（跟随系统 / 中文 / English）",
+                    "Click to cycle the UI language (system / 中文 / English)",
+                ),
+                move || cycle_language(ui),
+            ))
+    })
+}
+
+/// 并排的其中一格：图标 + 当前值，点一下换下一档。
+///
+/// 格子里只放「图标 + 值」，`tip` 用来说明这一格点一下是干什么的——值本身
+/// 是当前档位，循环说明放不进 78dp 的格子。
+fn appearance_cell(
+    markup: &'static str,
+    value: &'static str,
+    tip: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().flex_1().tooltip(widgets::hint(tip)).child(
+        button()
+            .on_press(on_press)
+            .h(px(32.0))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .rounded(move || widgets::rounded_control())
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .hover(|this| this.bg(theme().accent))
+            // 格子里只有「图标 + 值」，读屏软件念的就是这个值。
+            .accessibility_label(value)
+            .child(icons::icon(markup, 14.0, move || theme().muted_foreground))
+            .child(
+                text(value)
+                    .text_xs()
+                    .text_color(move || theme().sidebar_foreground),
+            ),
+    )
+}
+
+/// 点一下「外观」：按 跟随系统 → 浅色 → 深色 → 跟随系统 循环。
+///
+/// GPUI 那版在「跟随系统」时会跳到当前**实际**明暗的反面，免得点了画面上看不出
+/// 变化。nsh 没有「现在生效的是哪一档明暗」的读取接口，这里按固定顺序循环——
+/// 格子里那两个字会从「跟随系统」变成「浅色」，点完至少看得出换了档。
+fn next_theme(current: ThemeSetting) -> ThemeSetting {
+    match current {
+        ThemeSetting::Auto => ThemeSetting::Light,
+        ThemeSetting::Light => ThemeSetting::Dark,
+        ThemeSetting::Dark => ThemeSetting::Auto,
+    }
+}
+
+/// 点一下「语言」：按 跟随系统 → 中文 → English → 跟随系统 循环。
+///
+/// 中英两档的名字各自用本语言写，切过去一眼认得出，不必像主题那样先猜「当前
+/// 实际是什么」。
+fn next_lang(current: LangSetting) -> LangSetting {
+    match current {
+        LangSetting::Auto => LangSetting::Zh,
+        LangSetting::Zh => LangSetting::En,
+        LangSetting::En => LangSetting::Auto,
+    }
+}
+
+/// 换外观：信号、nsh 的外观、配置里的偏好三样一起改。
+fn cycle_theme(ui: Ui) {
+    let next = next_theme(ui.theme.get());
+    ui.theme.set(next);
+    palette::apply_appearance(next);
+}
+
+/// 换语言：写回配置，再让整棵树重建一次（文案是构建期取定的）。
+fn cycle_language(ui: Ui) {
+    let current = state::config()
+        .map(|config| config.language)
+        .unwrap_or_default();
+    state::remember_language(next_lang(current));
+    ui.rebuild.set(ui.rebuild.get() + 1);
+}
+
+/// 一条 1dp 的分隔线：把「导航」和底部那几格分开。
+fn hairline() -> impl IntoElement {
+    view().w_full().h(px(1.0)).bg(move || theme().border)
+}
+
+/// 把 32dp 的图标按钮放进 40dp 的格子里居中（和收起态的导航项同宽）。
+fn rail_cell(child: View) -> View {
+    view()
+        .w(px(RAIL_CELL))
+        .h(px(RAIL_CELL))
+        .items_center()
+        .justify_center()
+        .child(child)
 }
 
 /// 一个导航项：shadcn 侧边栏的样子（`h-8`、`rounded-md`，选中与悬停都用
-/// `sidebar-accent` 作底），左边一个 16dp 的图标。
+/// `sidebar-accent` 作底），左边一个 16dp 的图标；`narrow` 时只要那一格图标。
 ///
 /// 之前那版在选中项左边亮一条 4dp 的竖线、悬停时整行右移 2dp。竖线是自己加
 /// 的装饰，nsh 的侧边栏默认没有；位移在滚轮/触控板上还会跟手抖，两样都去掉。
-fn nav_item(page_item: Page, page: Signal<Page>) -> impl IntoElement {
+fn nav_item(page_item: Page, page: Signal<Page>, narrow: bool) -> impl IntoElement {
     dynamic(move || {
         let chosen = page.get() == page_item;
+        let ink = move || {
+            if page.get() == page_item {
+                theme().sidebar_accent_foreground
+            } else {
+                theme().sidebar_foreground
+            }
+        };
         view()
-            .h(px(NAV_ROW_HEIGHT))
-            .px_2()
+            .h(px(if narrow { RAIL_CELL } else { NAV_ROW_HEIGHT }))
+            .when(narrow, |this| this.w(px(RAIL_CELL)).justify_center())
+            .when(!narrow, |this| this.px_2())
             .rounded(move || widgets::rounded_control())
             .flex_row()
             .items_center()
@@ -367,58 +698,21 @@ fn nav_item(page_item: Page, page: Signal<Page>) -> impl IntoElement {
             .hover(|state| state.bg(theme().sidebar_accent))
             .when(chosen, |this| this.bg(theme().sidebar_accent))
             .on_press(move || page.set(page_item))
-            .child(icons::icon(
-                page_item.icon(),
-                16.0,
-                move || {
-                    if page.get() == page_item {
-                        theme().sidebar_accent_foreground
-                    } else {
-                        theme().sidebar_foreground
-                    }
-                },
-            ))
-            .child(
-                text(page_item.label())
-                    .text_sm()
-                    .font_weight(if chosen {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(move || {
-                        if page.get() == page_item {
-                            theme().sidebar_accent_foreground
+            // 收起态只剩图标，页名靠悬停提示交代。
+            .tooltip(widgets::hint(page_item.label()))
+            .child(icons::icon(page_item.icon(), 16.0, ink))
+            .when(!narrow, |this| {
+                this.child(
+                    text(page_item.label())
+                        .text_sm()
+                        .font_weight(if chosen {
+                            FontWeight::MEDIUM
                         } else {
-                            theme().sidebar_foreground
-                        }
-                    }),
-            )
-    })
-}
-
-/// 导航底部：tun2proxy 内核版本，一直看得见。
-fn rail_footer(live: Signal<Live>) -> impl IntoElement {
-    dynamic(move || {
-        let snapshot = live.get();
-        view()
-            .flex_col()
-            .gap_1()
-            .p_3()
-            .rounded(move || widgets::rounded_control())
-            .bg(move || theme().muted)
-            .child(
-                text(t("隧道内核", "Tunnel core"))
-                    .text_xs()
-                    .text_color(move || theme().muted_foreground),
-            )
-            .child(
-                text(snapshot.binary_label())
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .tabular_nums()
-                    .text_color(move || theme().secondary_foreground),
-            )
+                            FontWeight::NORMAL
+                        })
+                        .text_color(ink),
+                )
+            })
     })
 }
 

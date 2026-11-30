@@ -51,6 +51,10 @@ pub const PENCIL: &str = include_str!("../../assets/icons/pencil-1.svg");
 pub const PLUS: &str = include_str!("../../assets/icons/plus.svg");
 pub const SEARCH: &str = include_str!("../../assets/icons/magnifying-glass.svg");
 pub const CHEVRON_RIGHT: &str = include_str!("../../assets/icons/chevron-right.svg");
+/// 收起 / 展开侧边栏。
+pub const PANEL_LEFT: &str = include_str!("../../assets/icons/panel-left.svg");
+/// 侧边栏的语言切换格。
+pub const GLOBE: &str = include_str!("../../assets/icons/globe.svg");
 pub const CROSS: &str = include_str!("../../assets/icons/cross-1.svg");
 
 /// 提示与信息。

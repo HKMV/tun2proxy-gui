@@ -775,16 +775,40 @@ fn state_body(
     )
 }
 
+/// 悬停提示的气泡：一个带边框、圆角、popover 底的小字面板。
+///
+/// 气泡本身是 hint overlay，自己不画底——不给边框和底色，文字会直接浮在
+/// 页面内容上。配色取 nsh 的 `popover` / `popover-foreground`，和下拉框、
+/// 菜单是同一档面。
+pub fn hint(label: impl Into<SharedString>) -> AnyElement {
+    let label = label.into();
+    view()
+        .px_2()
+        .py_1()
+        .rounded(rounded_md())
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            text(label)
+                .text_xs()
+                .text_color(move || theme().popover_foreground),
+        )
+        .into_element()
+}
+
 /// 只放一个图标的方形按钮：卡片头、「关闭」这类小动作。
 ///
-/// 图标颜色由调用方给（`accent`），悬停底跟次要按钮一致。
+/// 图标颜色由调用方给（`accent`），悬停底跟次要按钮一致。图标按钮没有可读
+/// 的名字，`label` 既给读屏软件，也当悬停提示——收起后的侧栏只剩图标，名字
+/// 全靠它交代。
 pub fn icon_button(
     markup: &'static str,
     accent: impl IntoReactive<AdaptiveColor>,
     label: &'static str,
     on_press: impl Fn() + 'static,
 ) -> View {
-    view().child(
+    view().tooltip(hint(label)).child(
         button()
             .on_press(on_press)
             .w(px(CONTROL_SM))
@@ -799,6 +823,38 @@ pub fn icon_button(
             .hover(|this| this.bg(theme().accent))
             // 图标按钮没有文字，读屏软件念的就是这句标签。
             .accessibility_label(label)
+            .child(icon(markup, 16.0, accent)),
+    )
+}
+
+/// 只放一个图标的方形按钮，可禁用（侧边栏那颗常驻的启停按钮：忙的时候点不动）。
+///
+/// 禁用时提示照旧挂着：点不动的时候，用户更想知道这颗按钮是干什么的。
+pub fn icon_button_maybe(
+    markup: &'static str,
+    accent: impl IntoReactive<AdaptiveColor>,
+    label: &'static str,
+    enabled: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().tooltip(hint(label)).child(
+        button()
+            .on_press(on_press)
+            .disabled(!enabled)
+            .disabled_style(|this| this.opacity(0.5))
+            .w(px(CONTROL_SM))
+            .h(px(CONTROL_SM))
+            .rounded(move || rounded_md())
+            .items_center()
+            .justify_center()
+            .accessibility_label(label)
+            .when(enabled, |this| {
+                this.cursor_pointer()
+                    .transition_colors()
+                    .duration(120.0)
+                    .ease_out()
+                    .hover(|this| this.bg(theme().accent))
+            })
             .child(icon(markup, 16.0, accent)),
     )
 }
