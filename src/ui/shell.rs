@@ -30,7 +30,7 @@ use nsh_core::prelude::*;
 
 use crate::core::APP_VERSION;
 use crate::core::config::{CloseAction, Palette, ThemeSetting};
-use crate::core::engine::Update;
+use crate::core::engine::{Status, Update};
 use crate::core::i18n::{LangSetting, t};
 use crate::core::logs::LogKind;
 use crate::core::paths;
@@ -737,6 +737,10 @@ fn content(
         .p_6()
         .gap_5()
         .child(header(page, live))
+        // 提示条挂在内容区，不在某一页里：启动被拦下、没有管理员权限、会话打满
+        // 这三件事跟「你现在在哪一页」无关，而侧栏那颗启动按钮在任何页都点得
+        // 到——在别的页点了启动却要切回仪表盘才知道为什么没起来，是上一版的坑。
+        .child(banners(live, error))
         // 这一层是给 nsh 的收缩通道：它默认 `flex_shrink: 0`（React Native 的
         // 口径，不是 CSS 的 1），包一层不写 `flex_1` 的容器，页面内容的高度就
         // 原样往上顶——根布局的最小高度变成「整页全高」，窗口于是缩不下去，往
@@ -746,7 +750,7 @@ fn content(
             view()
                 .flex_1()
                 .overflow_hidden()
-                .child(dynamic(move || page_body(page.get(), page, live, error, ui))),
+                .child(dynamic(move || page_body(page.get(), page, live, ui))),
         )
 }
 
@@ -758,11 +762,10 @@ fn page_body(
     page: Page,
     page_signal: Signal<Page>,
     live: Signal<Live>,
-    error: Signal<Option<String>>,
     ui: Ui,
 ) -> AnyElement {
     match page {
-        Page::Dashboard => dashboard(live, error, page_signal, ui).into_element(),
+        Page::Dashboard => dashboard(live, page_signal, ui).into_element(),
         Page::Profiles => profile::page(ui.profiles, live, ui.page_scroll).into_element(),
         Page::Split => split::page(ui.splits, live, ui.page_scroll).into_element(),
         Page::Network => network::page(ui.networks, ui.page_scroll).into_element(),
@@ -817,16 +820,15 @@ fn header(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
         }))
 }
 
-/// 仪表盘：提示条 + 状态卡 + 两张趋势图 + 当前配置 + 两张信息卡 + 日志预览。
+/// 仪表盘：提示条 + 两张趋势图 + 当前配置 + 两张信息卡 + 日志预览。
 ///
 /// 外面套一层滚动：默认窗口（900×650）下装不下这么多卡了，用户也可能把窗口
 /// 拉小——不滚的话 flex 会把卡片压扁、互相盖住。
-fn dashboard(
-    live: Signal<Live>,
-    error: Signal<Option<String>>,
-    page: Signal<Page>,
-    ui: Ui,
-) -> impl IntoElement {
+///
+/// 第一张卡是状态卡（隧道状态 + 四路速率 + 启动按钮）已经不在这里了：状态在
+/// 顶栏和侧栏各有一份，四个速率在图例里，启动按钮在侧栏底部常驻——一张卡把
+/// 三处已有的东西又抄一遍，占掉的却是仪表盘最贵的第一屏。
+fn dashboard(live: Signal<Live>, page: Signal<Page>, ui: Ui) -> impl IntoElement {
     scroll()
         .flex_1()
         .element_ref(&ui.page_scroll)
@@ -834,8 +836,6 @@ fn dashboard(
             view()
                 .flex_col()
                 .gap_3()
-                .child(banners(live, error))
-                .child(hero(live, error))
                 .child(traffic_card(live))
                 .child(routing_card(live))
                 .child(profile_card(ui, page))
@@ -850,9 +850,13 @@ fn dashboard(
         )
 }
 
-/// 提示条：内核给的「启动被拦下」「会话打满」，以及本地校验的错误。
+/// 提示条：本地校验的错误、缺少权限、隧道掉线、启动被拦下、会话打满。
 ///
-/// 三条都可能同时存在，各自一行；没有就完全不占位置（`when` 里什么都不给）。
+/// 五条都可能同时存在，各自一行；没有就完全不占位置（`when` 里什么都不给）。
+///
+/// 这一条挂在内容区（见 [`content`]），不再只属于仪表盘：侧栏那颗启动按钮在
+/// 任何页都点得到，而「为什么没起来」「为什么没权限」若不跟着出现，用户就得
+/// 切回仪表盘才知道发生了什么。
 fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
     view()
         .flex_col()
@@ -867,7 +871,60 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
                         warn_color(),
                         t("启动没有成功", "Could not start"),
                         text_value,
+                        None,
                         Some(Rc::new(move || error.set(None))),
+                    )
+                },
+            ),
+        )
+        .child(
+            // 没有管理员权限时隧道一定起不来（建不出 TUN 网卡），所以不只是
+            // 「提醒一句」，而是给一个能当场把自己提起来的按钮：启动时那次提示
+            // 若被点掉了「否」，这里是唯一不用退出重开的路。
+            when(
+                || privilege_hint().is_some(),
+                move || {
+                    let hint = privilege_hint().unwrap_or_default();
+                    banner(
+                        icons::WARNING,
+                        warn_color(),
+                        t("缺少管理员权限", "Administrator rights are missing"),
+                        hint,
+                        Some((
+                            t("使用管理员重启", "Restart as administrator"),
+                            Rc::new(|| {
+                                let started = crate::core::elevate::relaunch_elevated();
+                                state::log_line(if started {
+                                    t("正在以管理员身份重新启动…", "Restarting as administrator…")
+                                } else {
+                                    t(
+                                        "提权被取消，或拉起失败（详见日志）",
+                                        "Elevation was cancelled or failed (see the log)",
+                                    )
+                                });
+                            }),
+                        )),
+                        None,
+                    )
+                },
+            ),
+        )
+        .child(
+            // 隧道自己退出（网卡被删、端口被占、上游断开…）：原因写在状态里，
+            // 不摆出来用户只会看到「未启动」，以为是自己没点启动。
+            when(
+                move || matches!(live.get().status, Status::Failed(_)),
+                move || {
+                    let reason = live
+                        .with(|snapshot| snapshot.status_detail())
+                        .unwrap_or_default();
+                    banner(
+                        icons::FAILED,
+                        danger_color(),
+                        t("隧道没有在跑", "The tunnel is not running"),
+                        reason,
+                        None,
+                        None,
                     )
                 },
             ),
@@ -882,6 +939,7 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
                         warn_color(),
                         t("上游代理连不通", "The upstream proxy is unreachable"),
                         reason,
+                        None,
                         None,
                     )
                 },
@@ -901,34 +959,53 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
                         )
                         .to_string(),
                         None,
+                        None,
                     )
                 },
             ),
         )
 }
 
+/// 进程有没有管理员权限：只问一次系统，之后一直用这一份结论。
+///
+/// 每条提示都会重算一遍「要不要显示」，而读一次令牌要调一次 `GetTokenInformation`；
+/// 权限在进程生命周期内不会变，缓存下来省掉每帧的系统调用。
+fn privilege_hint() -> Option<String> {
+    static HINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HINT.get_or_init(crate::core::elevate::privilege_hint)
+        .clone()
+}
+
 /// 一条提示：shadcn 的 `alert`（描边卡片，左边一个状态图标）。
 ///
 /// 上一版左边是一条 4dp 的霓虹色条。默认的样子没有色条：提示靠描边卡片和一个
 /// 语义色图标区分，标题用前景色、说明用 `muted-foreground`。
+///
+/// `action` 是一个可选的动作按钮（现在只有「使用管理员重启」用），放在说明
+/// 右边、关闭按钮左边：提示里说要做什么，就把那件事做成一个按钮。
 fn banner(
     markup: &'static str,
     accent: AdaptiveColor,
     title: &'static str,
     detail: String,
+    action: Option<(&'static str, Rc<dyn Fn()>)>,
     dismiss: Option<Rc<dyn Fn()>>,
 ) -> impl IntoElement {
     let row = view()
         .w_full()
         .flex_row()
-        .items_start()
+        .items_center()
         .gap_3()
         .p_4()
         .rounded(move || widgets::rounded_control())
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
-        .child(view().pt(px(2.0)).child(icons::icon(markup, 16.0, accent)))
+        .child(
+            view()
+                .pt(px(2.0))
+                .child(icons::icon(markup, 16.0, accent)),
+        )
         .child(
             view()
                 .flex_1()
@@ -946,6 +1023,10 @@ fn banner(
                         .text_color(move || theme().muted_foreground),
                 ),
         );
+    let row = match action {
+        Some((label, press)) => row.child(widgets::primary_button(label, move || press())),
+        None => row,
+    };
     match dismiss {
         Some(dismiss) => row.child(widgets::icon_button(
             icons::CROSS,
@@ -955,159 +1036,6 @@ fn banner(
         )),
         None => row,
     }
-}
-
-/// 状态卡：服务状态 + 启动按钮 + 两路当前速率。
-///
-/// 上一版顶上压了一条「直连色 → 代理色」的渐变霓虹带，是整窗最显眼的装饰。
-/// 默认的样子不需要它：就是一张普通卡片，状态靠状态点和字号区分。
-fn hero(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
-    dynamic(move || {
-        let snapshot = live.get();
-        let active = snapshot.is_active();
-        widgets::card_shell()
-            .flex_row()
-            .items_center()
-            .gap_6()
-            .child(
-                view()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(dot(
-                                if active { ok_color() } else { warn_color() },
-                                8.0,
-                                !active,
-                            ))
-                            .child(
-                                text(t("隧道状态", "Tunnel status"))
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().muted_foreground),
-                            ),
-                    )
-                    .child(
-                        text(snapshot.status_label())
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
-                    )
-                    .child(
-                        text(match snapshot.status_detail() {
-                            Some(detail) => detail,
-                            None => t(
-                                "启动后这里显示直连与代理的实时速率。",
-                                "Rates for direct and proxied traffic appear here once the tunnel runs.",
-                            )
-                            .to_string(),
-                        })
-                        .text_sm()
-                        .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            // 四个速率排成两行两列（直连 ↓/↑ 一行，代理 ↓/↑ 一行）：默认窗口
-            // 900 宽时一行放不下四个数字 + 启动按钮，挤起来会折成 3 + 1，看着
-            // 像漏了一格。
-            .child(
-                view()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_end()
-                            .gap_6()
-                            .child(metric(
-                                t("直连 ↓", "Direct ↓"),
-                                rate_text(snapshot.direct.1),
-                                direct_color(),
-                            ))
-                            .child(metric(
-                                t("直连 ↑", "Direct ↑"),
-                                rate_text(snapshot.direct.0),
-                                direct_color(),
-                            )),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_end()
-                            .gap_6()
-                            .child(metric(
-                                t("代理 ↓", "Proxy ↓"),
-                                rate_text(snapshot.proxy.1),
-                                proxy_color(),
-                            ))
-                            .child(metric(
-                                t("代理 ↑", "Proxy ↑"),
-                                rate_text(snapshot.proxy.0),
-                                proxy_color(),
-                            )),
-                    ),
-            )
-            .child(view().flex_1())
-            .child(tunnel_button(live, error))
-    })
-}
-/// 主按钮：未运行时「启动」，运行中「停止」，忙时禁用。
-///
-/// 启动 / 停止中不接点击：内核那两次调用都不是幂等的（连点会起两条检测线程，
-/// 后一条必然回一句「服务已经在运行」，把前一条的结论盖掉）；这期间整窗还有
-/// 蒙版挡着。禁用状态由 `Button` 的 `disabled` 负责，不是把颜色调灰就算完。
-fn tunnel_button(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
-    dynamic(move || {
-        let snapshot = live.get();
-        let busy = snapshot.is_busy();
-        let active = snapshot.is_active();
-        let label = if active {
-            t("停止", "Stop")
-        } else {
-            t("启动", "Start")
-        };
-        widgets::state_button_icon(
-            if active { icons::STOP } else { icons::PLAY },
-            label,
-            active,
-            busy,
-            move || {
-                let snapshot = live.get();
-                if snapshot.is_busy() {
-                    return;
-                }
-                if snapshot.is_active() {
-                    state::stop();
-                    return;
-                }
-                match state::start() {
-                    Ok(()) => error.set(None),
-                    Err(message) => error.set(Some(message)),
-                }
-            },
-        )
-    })
-}
-/// 一列指标：小标题 + 数字。
-fn metric(label: &'static str, value: String, accent: AdaptiveColor) -> impl IntoElement {
-    view()
-        .flex_col()
-        .gap_1()
-        .items_end()
-        .child(
-            text(label)
-                .text_sm()
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(
-            text(value)
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .tabular_nums()
-                .text_color(accent),
-        )
 }
 
 /// 流量图卡：两路下行速率堆叠面积（直连在下、代理在上）+ 图例。
@@ -1142,18 +1070,8 @@ fn traffic_card(live: Signal<Live>) -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .gap_4()
-                    .child(legend(
-                        direct_color(),
-                        t("直连 ↓", "Direct ↓"),
-                        live,
-                        true,
-                    ))
-                    .child(legend(
-                        proxy_color(),
-                        t("代理 ↓", "Proxy ↓"),
-                        live,
-                        false,
-                    ))
+                    .child(legend(direct_color(), t("直连", "Direct"), live, true))
+                    .child(legend(proxy_color(), t("代理", "Proxy"), live, false))
                     .child(view().flex_1())
                     .child(
                         dynamic(move || {
@@ -1174,13 +1092,27 @@ fn traffic_card(live: Signal<Live>) -> impl IntoElement {
     )
 }
 
-/// 图例：色块 + 名字 + 当前速率。
+/// 图例：色块 + 名字 + 当前速率（下行、上行各一个）。
+///
+/// 上行也摆在这里，是因为仪表盘上那张「隧道状态」卡已经删掉，四个速率数字若
+/// 只剩下行，用户就再没有地方看上行——而「上传卡在 0」恰恰是分流没生效时最先
+/// 能看出来的信号。
 fn legend(
     accent: AdaptiveColor,
     label: &'static str,
     live: Signal<Live>,
     direct: bool,
 ) -> impl IntoElement {
+    let rate = move |up: bool| {
+        let snapshot = live.get();
+        let value = match (direct, up) {
+            (true, false) => snapshot.direct.1,
+            (true, true) => snapshot.direct.0,
+            (false, false) => snapshot.proxy.1,
+            (false, true) => snapshot.proxy.0,
+        };
+        rate_text(value)
+    };
     view()
         .flex_row()
         .items_center()
@@ -1192,19 +1124,18 @@ fn legend(
                 .text_color(move || theme().muted_foreground),
         )
         .child(
-            text(move || {
-                let snapshot = live.get();
-                let value = if direct {
-                    snapshot.direct.1
-                } else {
-                    snapshot.proxy.1
-                };
-                rate_text(value)
-            })
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .tabular_nums()
-            .text_color(accent),
+            text(move || format!("↓ {}", rate(false)))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .tabular_nums()
+                .text_color(accent),
+        )
+        .child(
+            text(move || format!("↑ {}", rate(true)))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .tabular_nums()
+                .text_color(accent),
         )
 }
 

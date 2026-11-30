@@ -178,6 +178,20 @@ fn list(ui: ProfileUi, live: Signal<Live>) -> View {
         ))
         .children((0..count).map(|index| row(ui, live, &config, index)))
         .child(action_row(vec![
+            // 一次把每套都测了：配置多的时候（家里 / 公司 / 备用）逐个点
+            // 「检测」要点好几下，而这一栏要回答的往往就是「哪一套现在还能用」。
+            ghost_button_icon(icons::SEARCH, t("检测全部", "Check all"), || {
+                for profile in state::config()
+                    .map(|config| config.profiles)
+                    .unwrap_or_default()
+                {
+                    let url = profile.proxy_url.trim().to_string();
+                    if url.is_empty() {
+                        continue;
+                    }
+                    state::check_proxy(&url);
+                }
+            }),
             ghost_button_icon(icons::COPY, t("复制当前", "Duplicate"), move || {
                 if let Some(index) = state::duplicate_profile() {
                     ui.bump();

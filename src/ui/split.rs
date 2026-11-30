@@ -23,8 +23,8 @@ use super::live::Live;
 use super::state;
 use super::widgets::{
     action_row, card_head, card_shell, danger_color, direct_color, field, field_wrapped,
-    ghost_button_maybe_icon, note, note_result, ok_color, primary_button_icon, proxy_color,
-    text_area, text_field, toggle, warn_color, Note,
+    ghost_button_icon, ghost_button_maybe_icon, note, note_result, ok_color, primary_button_icon,
+    proxy_color, text_area, text_field, toggle, warn_color, Note,
 };
 
 /// 这一页的界面状态。
@@ -42,6 +42,8 @@ pub struct SplitUi {
     outlet_note: Signal<Option<Note>>,
     /// 规则明细的查找框（只影响显示，不落盘）。
     filter: Signal<String>,
+    /// 清单更新的结论（「立即更新」「恢复内置清单」共用）。
+    update_note: Signal<Option<Note>>,
 }
 
 impl SplitUi {
@@ -55,6 +57,7 @@ impl SplitUi {
             direct_interface: signal(settings.direct_interface),
             outlet_note: signal(None),
             filter: signal(String::new()),
+            update_note: signal(None),
         }
     }
 
@@ -81,7 +84,7 @@ pub fn page(ui: SplitUi, live: Signal<Live>, page_scroll: ElementRef) -> impl In
             .child(detail_card(ui))
             .child(outlet_card(ui))
             .child(decisions_card(live))
-            .child(update_card(live)),
+            .child(update_card(ui, live)),
     )
 }
 
@@ -146,26 +149,29 @@ fn switch_card(ui: SplitUi, live: Signal<Live>) -> View {
                 )
                 .to_string()
             };
+            // 有些状态下没有补充说明（比如「已开启，隧道启动后生效」），这一格
+            // 就整块不画——不然会剩下一个孤零零的「·」。
+            let mut row = view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    text(label)
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || color),
+                );
+            if !detail.is_empty() {
+                row = row.child(
+                    text(format!("· {detail}"))
+                        .text_xs()
+                        .text_color(move || theme().muted_foreground),
+                );
+            }
             view()
                 .flex_col()
                 .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            text(label)
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || color),
-                        )
-                        .child(
-                            text(format!("· {detail}"))
-                                .text_xs()
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                )
+                .child(row)
                 .child(dns_warning(ui))
                 .into_element()
         }))
@@ -553,7 +559,7 @@ fn decisions_card(live: Signal<Live>) -> impl IntoElement {
 
 // —— 清单更新 ——
 
-fn update_card(live: Signal<Live>) -> impl IntoElement {
+fn update_card(ui: SplitUi, live: Signal<Live>) -> impl IntoElement {
     dynamic(move || {
         let snapshot = live.get();
         let update = snapshot.split_update.clone();
@@ -581,6 +587,45 @@ fn update_card(live: Signal<Live>) -> impl IntoElement {
             };
             card = card.child(note(line.to_string(), tone));
         }
-        card.into_element()
+        // 「下载的那份」是个可以退回去的状态：更新之后清单来自网络，跟程序
+        // 自带的那份不再一样；想回到「和这一版程序一起发布的那套判定依据」，
+        // 得有路口。这一行就是。
+        card.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text(t("恢复内置清单", "Restore the built-in lists"))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().secondary_foreground),
+                        )
+                        .child(
+                            text(t(
+                                "删掉下载下来的清单，退回编译进程序的那份快照。",
+                                "Delete the downloaded lists and fall back to the snapshot compiled into the binary.",
+                            ))
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(ghost_button_icon(icons::RELOAD, t("恢复", "Restore"), move || {
+                    ui.update_note.set(Some(match state::reset_split_lists() {
+                        Ok(()) => Note::ok(t(
+                            "已恢复内置清单",
+                            "Back on the built-in lists",
+                        )),
+                        Err(error) => Note::bad(error),
+                    }));
+                    ui.bump();
+                })),
+        )
+        .child(dynamic(move || note_result(ui.update_note.get()).into_element()))
     })
 }

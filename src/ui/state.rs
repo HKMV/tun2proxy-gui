@@ -410,6 +410,28 @@ pub fn update_split_lists() {
     engine.update_split_lists(settings);
 }
 
+/// 删掉下载下来的清单，退回编译进程序的那份快照。
+///
+/// 隧道在跑的话顺手把规则换回内置那份——否则界面上说「已恢复」，实际跑的
+/// 还是下载来的规则，下次启动才对，用户会以为按钮没生效。
+pub fn reset_split_lists() -> Result<(), String> {
+    crate::core::split::update::reset()?;
+    if let Some(engine) = ENGINE.get() {
+        let settings = config().map(|config| config.split).unwrap_or_default();
+        // 没在跑时 `reload_split` 直接返回 `Ok(0)`，这里不区分两种情形：
+        // 真正要报的失败只有「删不掉文件」，上面那一步已经报过了。
+        let _ = engine.reload_split(&settings);
+        engine.log_line(
+            t(
+                "已恢复内置清单，隧道若在运行已换回内置规则",
+                "Restored the built-in lists; a running tunnel is back on them",
+            )
+            .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// 内置清单的条数 `(局域网与保留, 国内 IP, 国内域名)`。
 ///
 /// 取的是**编译进程序的快照**条数，不含运行时探测到的本机网卡段：那个数每次
