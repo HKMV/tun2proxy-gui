@@ -28,7 +28,10 @@ path = "src/main.rs"
 nsh-core = "0.7.2"
 # 不带默认特性：默认那份会拖进 syntect/two-face（语法高亮词库）、ropey、vte、
 # ratex、zstd、webview2、XAudio2 —— 全是编辑器和终端用的，这个界面一个都不用。
-nsh-base = { version = "0.7.2", default-features = false }
+#
+# 这里另开 `plot`：两张趋势图（实时流量、连接去向）用 nsh 自己的堆叠柱状
+# 图组件画，不再自己拼高度。它是空特性，不额外拖依赖。
+nsh-base = { version = "0.7.2", default-features = false, features = ["plot"] }
 
 log = { version = "0.4", features = ["std"] }
 # 日志：tracing 生态（与 devroute 同一套写法）。
@@ -70,7 +73,10 @@ libc = "0.2"
 # two-face）、编辑器（ropey）、终端（vte）、数学公式（ratex + zstd）、webview2
 # 与 XAudio2 —— 一个 Rust 原生界面全用不上。实测 exe 从 19.3 MB 降到 7.1 MB，
 # 绘制改走平台层自带的 Direct2D；要用到这些能力时再按需打开对应特性。
-nsh-platform-windows = { version = "0.7.2", default-features = false }
+#
+# 这里开 `svg`（= `nsh-core/svg`）：界面的图标是内联的 Radix SVG，要由 nsh 的
+# SVG 渲染器光栅化。它只在 nsh 内部换掉一个解码器，不拉整套绘制后端。
+nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["svg"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

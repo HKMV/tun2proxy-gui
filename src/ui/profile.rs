@@ -19,11 +19,13 @@ use crate::core::probe;
 use crate::core::Config;
 use crate::tr_format;
 
+use super::icons;
 use super::live::Live;
 use super::state;
 use super::widgets::{
-    action_row, card_head, card_shell, chip, chips, danger_button, danger_color, field, ghost_button,
-    ghost_button_maybe, ok_color, primary_button, text_area, text_field,
+    action_row, card_head, card_shell, chip, chips, danger_button_icon, danger_color, field,
+    ghost_button, ghost_button_icon, ghost_button_maybe_icon, ok_color, primary_button_icon,
+    text_area, text_field,
 };
 
 /// 这一页的界面状态。
@@ -176,13 +178,13 @@ fn list(ui: ProfileUi, live: Signal<Live>) -> View {
         ))
         .children((0..count).map(|index| row(ui, live, &config, index)))
         .child(action_row(vec![
-            ghost_button(t("复制当前", "Duplicate"), move || {
+            ghost_button_icon(icons::COPY, t("复制当前", "Duplicate"), move || {
                 if let Some(index) = state::duplicate_profile() {
                     ui.bump();
                     begin_edit(ui, index);
                 }
             }),
-            primary_button(t("新建", "New"), move || {
+            primary_button_icon(icons::PLUS, t("新建", "New"), move || {
                 if let Some(index) = state::add_profile() {
                     ui.bump();
                     begin_edit(ui, index);
@@ -279,7 +281,7 @@ fn row(ui: ProfileUi, live: Signal<Live>, config: &Config, index: usize) -> View
                 .items_center()
                 .gap_2()
                 .child(dynamic(move || probe_button(live, url.clone())))
-                .child(ghost_button(t("编辑", "Edit"), move || {
+                .child(ghost_button_icon(icons::PENCIL, t("编辑", "Edit"), move || {
                     ui.confirm_delete.set(None);
                     begin_edit(ui, index)
                 }))
@@ -287,7 +289,7 @@ fn row(ui: ProfileUi, live: Signal<Live>, config: &Config, index: usize) -> View
                 // 真删。一套配置里有地址、DNS、绕过规则，删错了没有撤销。
                 .child(dynamic(move || {
                     if !only_one && ui.confirm_delete.get() == Some(index) {
-                        danger_button(t("确认删除", "Confirm"), move || {
+                        danger_button_icon(icons::TRASH, t("确认删除", "Confirm"), move || {
                             ui.confirm_delete.set(None);
                             if state::remove_profile(index) {
                                 ui.bump();
@@ -295,9 +297,14 @@ fn row(ui: ProfileUi, live: Signal<Live>, config: &Config, index: usize) -> View
                         })
                         .into_element()
                     } else {
-                        ghost_button_maybe(t("删除", "Delete"), !only_one, move || {
-                            ui.confirm_delete.set(Some(index));
-                        })
+                        ghost_button_maybe_icon(
+                            icons::TRASH,
+                            t("删除", "Delete"),
+                            !only_one,
+                            move || {
+                                ui.confirm_delete.set(Some(index));
+                            },
+                        )
                         .into_element()
                     }
                 })),
@@ -333,7 +340,8 @@ fn probe_button(live: Signal<Live>, url: String) -> AnyElement {
     } else {
         t("检测", "Check")
     };
-    ghost_button_maybe(label, !running, move || state::check_proxy(&url)).into_element()
+    ghost_button_maybe_icon(icons::SEARCH, label, !running, move || state::check_proxy(&url))
+        .into_element()
 }
 
 /// 某个地址当前的检测状态。
@@ -395,7 +403,7 @@ fn editor(ui: ProfileUi, index: usize, live: Signal<Live>) -> View {
         // 里就能一直点得动，而且仍在顶部——长表单改一两个字段就能直接保存。
         .child(action_row(vec![
             ghost_button(t("取消", "Cancel"), move || end_edit(ui)),
-            primary_button(t("保存", "Save"), move || save(ui, index)),
+            primary_button_icon(icons::CHECK, t("保存", "Save"), move || save(ui, index)),
         ]))
         // 校验失败的结论也放顶部：底部在长表单里要滚到最后才看得见，
         // 用户点完保存只会觉得「没反应」。

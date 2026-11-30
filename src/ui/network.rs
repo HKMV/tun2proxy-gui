@@ -12,9 +12,10 @@ use nsh_core::prelude::*;
 use crate::core::config::{Profile, DEFAULT_BYPASS};
 use crate::core::i18n::t;
 
+use super::icons;
 use super::state;
 use super::widgets::{
-    action_row, card_head, card_shell, field, ghost_button, note_result, primary_button,
+    action_row, card_head, card_shell, field, ghost_button_icon, note_result, primary_button_icon,
     text_area, text_field, toggle, Note,
 };
 
@@ -217,10 +218,14 @@ fn udpgw_card(ui: NetworkUi) -> View {
         ))
         // 按钮放在字段下方而不是卡片头：滚动之后卡片头那一行的点击会落空
         // （命中区还停在没滚动时的位置），字段下面的按钮不受影响。
-        .child(action_row(vec![primary_button(t("保存", "Save"), move || {
-            let verdict = save_udpgw(ui);
-            ui.udp_note.set(Some(verdict));
-        })]))
+        .child(action_row(vec![primary_button_icon(
+            icons::CHECK,
+            t("保存", "Save"),
+            move || {
+                let verdict = save_udpgw(ui);
+                ui.udp_note.set(Some(verdict));
+            },
+        )]))
         .child(dynamic(move || note_result(ui.udp_note.get()).into_element()))
 }
 
@@ -273,11 +278,11 @@ fn bypass_card(ui: NetworkUi) -> View {
             },
         ))
         .child(action_row(vec![
-            ghost_button(t("填入默认值", "Fill in defaults"), move || {
+            ghost_button_icon(icons::RELOAD, t("填入默认值", "Fill in defaults"), move || {
                 ui.bypass.set(DEFAULT_BYPASS.to_string());
                 ui.bypass_note.set(None);
             }),
-            primary_button(t("保存", "Save"), move || {
+            primary_button_icon(icons::CHECK, t("保存", "Save"), move || {
                 let verdict = match state::save_profile_bypass(ui.bypass.get()) {
                     Ok(()) => Note::ok(t(
                         "已保存，重启隧道后生效",

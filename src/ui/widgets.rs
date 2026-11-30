@@ -1,11 +1,51 @@
-//! 各页共用的小件：卡片外壳、标题行、字段行、输入框、分段控件。
+//! 各页共用的小件：卡片外壳、标题行、字段行、输入框、按钮、分段控件、开关。
 //!
-//! 集中在这里不是为了「抽框架」，而是为了让卡片只有一种画法：底色、描边、
-//! 圆角、内边距各页各写一遍时，层级很容易叠脏（一个卡片里套一个带描边的
-//! 卡片、底色又差一档，边缘就发毛）。改样式只改这一个文件。
+//! 这一层只按 nsh 的**默认**样子画，不做自己的设计：
+//!
+//! * 颜色一律取 `theme()` 的语义 token（shadcn/ui 那套），不写死色值；
+//! * 圆角取主题的 `--radius`（默认 `0.625rem`），派生 shadcn 的 `rounded-md`
+//!   （半径 − 2）、`rounded-lg`（半径本身）、`rounded-xl`（半径 + 4）；
+//! * 控件高度用 shadcn 的 `h-9`（36dp）/ `h-8`（32dp），正文 14dp、说明 12dp。
+//!
+//! 点击行为交给 nsh 的 `Button` / `Toggle` / `ToggleGroup`：按下、禁用、键盘
+//! 激活、无障碍状态都是组件的责任，这里只给外观。自己拿 `view()` 拼一个
+//! 「长得像按钮的方块」是之前那版的做法，键盘和禁用状态都得重写一遍，而且
+//! 尺寸与圆角各页各不相同。
 
-use nsh_base::{input, theme};
+use nsh_base::{button, input, theme, toggle as nsh_toggle, toggle_group};
 use nsh_core::prelude::*;
+
+use super::icons::icon;
+
+/// 标准控件高度：shadcn 的 `h-9`。
+const CONTROL_H: f32 = 36.0;
+/// 小一号控件（卡片头、日志工具条里的按钮）：shadcn 的 `h-8`。
+const CONTROL_SM: f32 = 32.0;
+
+/// shadcn 的 `rounded-md`：`calc(var(--radius) - 2px)`。
+fn rounded_md() -> Length {
+    Length::from(px((theme().radius.0 - 2.0).max(2.0)))
+}
+
+/// shadcn 的 `rounded-lg`：`var(--radius)`。
+fn rounded_lg() -> Length {
+    Length::from(px(theme().radius.0.max(2.0)))
+}
+
+/// shadcn 的 `rounded-xl`：`calc(var(--radius) + 4px)`，卡片用这一档。
+fn rounded_xl() -> Length {
+    Length::from(px(theme().radius.0.max(2.0) + 4.0))
+}
+
+/// 控件与导航项的圆角（shadcn 的 `rounded-md`），给界面里自绘的那几处用。
+pub fn rounded_control() -> Length {
+    rounded_md()
+}
+
+/// 卡片的圆角（shadcn 的 `rounded-xl`）。
+pub fn rounded_card() -> Length {
+    rounded_xl()
+}
 
 /// 「正常」的颜色：`success` token，没有就退到 `chart-3`。
 pub fn ok_color() -> AdaptiveColor {
@@ -37,13 +77,13 @@ pub fn proxy_color() -> AdaptiveColor {
     theme().color("proxy").unwrap_or(theme().chart_2)
 }
 
-/// 一张卡片的外壳：底色、描边、圆角、内边距，纵向排布。
+/// 一张卡片的外壳：`rounded-xl border bg-card`，内边距 24dp。
 pub fn card_shell() -> View {
     view()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_xl()
+        .gap_4()
+        .p_6()
+        .rounded(move || rounded_xl())
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
@@ -62,13 +102,13 @@ pub fn card_head(title: &'static str, hint: Option<String>, actions: impl IntoEl
                 .gap_1()
                 .child(
                     text(title)
-                        .text_sm()
+                        .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().card_foreground),
                 )
                 .child(
                     text(hint.unwrap_or_default())
-                        .text_xs()
+                        .text_sm()
                         .text_color(move || theme().muted_foreground),
                 ),
         )
@@ -98,7 +138,8 @@ fn field_with(
     control: impl IntoElement,
     truncate_hint: bool,
 ) -> View {
-    let mut hint_text = text(hint.unwrap_or_default())
+    let hint_value = hint.unwrap_or_default();
+    let mut hint_text = text(hint_value)
         .text_xs()
         .text_color(move || theme().muted_foreground);
     if truncate_hint {
@@ -109,11 +150,11 @@ fn field_with(
         .items_start()
         .gap_4()
         .child(
-            view().w(px(140.0)).pt_1().child(
+            view().w(px(140.0)).pt_2().child(
                 text(label)
-                    .text_xs()
+                    .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || theme().secondary_foreground),
+                    .text_color(move || theme().foreground),
             ),
         )
         .child(
@@ -126,10 +167,7 @@ fn field_with(
         )
 }
 
-/// 单行输入框的高度（4 的倍数，125% 缩放下不会发毛）。
-const INPUT_HEIGHT: f32 = 28.0;
-
-/// 单行文本输入。
+/// 单行文本输入：shadcn 的 `Input`（`h-9`、`rounded-md`、`border-input`）。
 ///
 /// nsh 的 `input` 是无样式的宿主元素，描边和底色由外面这层 `view` 给；输入框
 /// 自己只负责文本、光标和选区。
@@ -144,8 +182,8 @@ pub fn text_field(
 ) -> View {
     let mut area = input()
         .w_full()
-        .h(px(INPUT_HEIGHT - 8.0))
-        .text_xs()
+        .h(px(20.0))
+        .text_sm()
         .text_color(move || {
             if enabled {
                 theme().foreground
@@ -172,20 +210,17 @@ pub fn text_area(
     view()
         .h(px(height))
         .w_full()
-        .p_2()
-        .rounded_lg()
-        .bg(move || theme().background)
+        .p_3()
+        .rounded(move || rounded_md())
+        .bg(AdaptiveColor::TRANSPARENT)
         .border_1()
-        .border_color(move || theme().border)
-        .transition_colors()
-        .duration(120.0)
-        .ease_out()
-        .focus_within(|this| this.border_color(theme().primary))
+        .border_color(move || theme().input)
+        .focus_within(|this| this.border_color(theme().ring))
         .child(
             input()
                 .w_full()
-                .h(px(height - 16.0))
-                .text_xs()
+                .h(px(height - 24.0))
+                .text_sm()
                 .text_color(move || theme().foreground)
                 .placeholder(placeholder)
                 .multiline(true)
@@ -194,247 +229,618 @@ pub fn text_area(
         )
 }
 
-/// 输入框外面那层：底色比卡片深一档，用描边把边界说清楚。
+/// 输入框外面那层：底色透明（shadcn 的 `bg-transparent`），描边用 `input`。
 ///
 /// 输入框自己拿不到焦点就变色的能力（它是宿主元素），所以焦点反馈挂在这层
-/// 外壳上：里面的 `input` 一拿到键盘焦点，外框就换成主色——不然点进点出
-/// 除了那根细光标之外，界面上没有任何区别。
+/// 外壳上：里面的 `input` 一拿到键盘焦点，外框就换成 `ring`。
 fn field_box(enabled: bool) -> View {
     view()
-        .h(px(INPUT_HEIGHT))
+        .h(px(CONTROL_H))
         .w_full()
-        .px_2()
-        .rounded_lg()
+        .px_3()
+        .rounded(move || rounded_md())
         .bg(move || {
             if enabled {
-                theme().background
+                AdaptiveColor::TRANSPARENT
             } else {
                 theme().muted
             }
         })
         .border_1()
-        .border_color(move || theme().border)
-        .transition_colors()
-        .duration(120.0)
-        .ease_out()
-        .when(enabled, |this| {
-            this.focus_within(|this| this.border_color(theme().primary))
-        })
+        .border_color(move || theme().input)
+        .focus_within(|this| this.border_color(theme().ring))
         .items_center()
 }
 
-/// 分段控件里的一格（选中的那格用主色实心）。
+/// 分段控件里的一格：用 nsh 的 `Toggle` 承载状态与键盘操作。
 ///
-/// 高 24、左右 12：20dp 高的胶囊看着秀气，但鼠标要瞄准一个 20×40 的小方块
-/// 才能点中，一屏上七八个选项串在一起时尤其费劲。
+/// 外观是 shadcn 的 `Tabs` 触发项：未选透明、悬停 `accent`，选中是
+/// `bg-background`（在 `muted` 的底上相当于浮起来一块）。
 pub fn chip(label: &'static str, chosen: bool, on_press: impl Fn() + 'static) -> View {
-    let mut chip = view()
-        .h(px(24.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .transition_colors()
-        .duration(140.0)
-        .ease_out()
-        .bg(move || {
-            if chosen {
-                theme().primary
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .child(
-            text(label)
-                .text_xs()
-                .font_weight(if chosen {
-                    FontWeight::MEDIUM
+    chip_body(None, label, chosen, on_press)
+}
+
+/// [`chip`] 的带图标版（明暗三态、日志过滤档这类「图标 + 文字」的分段项）。
+pub fn chip_icon(
+    markup: &'static str,
+    label: &'static str,
+    chosen: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    chip_body(Some(markup), label, chosen, on_press)
+}
+
+/// [`chip`] 与 [`chip_icon`] 的同一个身体。
+fn chip_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    chosen: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        nsh_toggle()
+            .pressed(chosen)
+            .on_change(move |_: &bool| on_press())
+            .h(px(CONTROL_H - 8.0))
+            .px_3()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .bg(move || {
+                if chosen {
+                    theme().background
                 } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(move || {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .when(!chosen, |this| this.hover(|this| this.bg(theme().accent)))
+            .children(markup.map(|markup| {
+                icon(markup, 15.0, move || {
                     if chosen {
-                        theme().primary_foreground
+                        theme().foreground
                     } else {
                         theme().muted_foreground
                     }
-                }),
-        );
-    if !chosen {
-        chip = chip.hover(|this| this.bg(theme().accent));
-    }
-    chip.on_press(on_press)
+                })
+            }))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(if chosen {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(move || {
+                        if chosen {
+                            theme().foreground
+                        } else {
+                            theme().muted_foreground
+                        }
+                    }),
+            ),
+    )
 }
 
-/// 分段控件的容器：一排 chip 装在一个胶囊里。
+/// 分段控件的容器：一排 `Toggle` 装在 shadcn 的 `TabsList` 里（`bg-muted`）。
 pub fn chips(children: impl IntoIterator<Item = View>) -> View {
-    view()
-        .h(px(28.0))
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .rounded_full()
-        // 只包住里面的 chip：撑满整行会在右边留一条空灰条，浅色主题下尤其显脏。
-        .self_start()
-        .bg(move || theme().muted)
-        .children(children)
+    view().child(
+        toggle_group()
+            .h(px(CONTROL_H))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded(move || rounded_lg())
+            // 只包住里面的 chip：撑满整行会在右边留一条空灰条。
+            .self_start()
+            .bg(move || theme().muted)
+            .children(children),
+    )
 }
 
-/// 次要按钮：只有描边，没有底色。
+/// 次要按钮：shadcn 的 `outline` 变体（描边 + 透明底）。
 pub fn ghost_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
-    view()
-        .h(px(26.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .transition_colors()
-        .duration(140.0)
-        .ease_out()
-        .hover(|this| this.bg(theme().accent))
-        .active(|this| this.scale(0.96))
-        .border_1()
-        .border_color(move || theme().border)
-        .on_press(on_press)
-        .child(
-            text(label)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        )
+    ghost_body(None, label, on_press)
 }
 
-/// 危险动作的次要按钮：红字红边，同一个尺寸，跟 `ghost_button` 摆在一起不
-/// 会跳行。用在「确认删除」这一步上——先变红再变字，第二次点才真的删。
+/// 次要按钮，左边带一个图标。
+pub fn ghost_button_icon(
+    markup: &'static str,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    ghost_body(Some(markup), label, on_press)
+}
+
+/// [`ghost_button`] 与 [`ghost_button_icon`] 的同一个身体。
+fn ghost_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .h(px(CONTROL_SM))
+            .px_3()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .border_1()
+            .border_color(move || theme().input)
+            .bg(AdaptiveColor::TRANSPARENT)
+            .hover(|this| this.bg(theme().accent))
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+            ),
+    )
+}
+
+/// 次要按钮，点击交给调用方处理（这里要的是「点一下让某个元素滚到底」）。
+pub fn ghost_button_with(
+    label: &'static str,
+    target: ElementRef,
+    on_press: impl Fn(ElementRef) + 'static,
+) -> View {
+    ghost_with_body(None, label, target, on_press)
+}
+
+/// [`ghost_button_with`] 的带图标版。
+pub fn ghost_button_with_icon(
+    markup: &'static str,
+    label: &'static str,
+    target: ElementRef,
+    on_press: impl Fn(ElementRef) + 'static,
+) -> View {
+    ghost_with_body(Some(markup), label, target, on_press)
+}
+
+/// [`ghost_button_with`] 与 [`ghost_button_with_icon`] 的同一个身体。
+fn ghost_with_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    target: ElementRef,
+    on_press: impl Fn(ElementRef) + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(move || on_press(target))
+            .h(px(CONTROL_SM))
+            .px_3()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .border_1()
+            .border_color(move || theme().input)
+            .bg(AdaptiveColor::TRANSPARENT)
+            .hover(|this| this.bg(theme().accent))
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+            ),
+    )
+}
+
+/// 次要按钮，标签是现算的（「已复制 N 行」这种）。
+pub fn ghost_button_label(
+    label: impl Fn() -> String + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    ghost_label_body(None, label, on_press)
+}
+
+/// [`ghost_button_label`] 的带图标版。
+pub fn ghost_button_label_icon(
+    markup: &'static str,
+    label: impl Fn() -> String + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    ghost_label_body(Some(markup), label, on_press)
+}
+
+/// [`ghost_button_label`] 与 [`ghost_button_label_icon`] 的同一个身体。
+fn ghost_label_body(
+    markup: Option<&'static str>,
+    label: impl Fn() -> String + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .h(px(CONTROL_SM))
+            .px_3()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .border_1()
+            .border_color(move || theme().input)
+            .bg(AdaptiveColor::TRANSPARENT)
+            .hover(|this| this.bg(theme().accent))
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+            ),
+    )
+}
+
+/// 危险动作的次要按钮：`destructive` 的字与描边，同一个尺寸，跟
+/// [`ghost_button`] 摆在一起不会跳行。用在「确认删除」这一步上——先变红再变
+/// 字，第二次点才真的删。
 pub fn danger_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
-    view()
-        .h(px(26.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .transition_colors()
-        .duration(140.0)
-        .ease_out()
-        .border_1()
-        .border_color(move || danger_color())
-        .hover(|this| this.bg(theme().accent))
-        .active(|this| this.scale(0.96))
-        .on_press(on_press)
-        .child(
-            text(label)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || danger_color()),
-        )
+    danger_body(None, label, on_press)
 }
 
-/// 次要按钮的可禁用版本：禁用时不接点击、颜色变灰、不给悬停反馈。
+/// [`danger_button`] 的带图标版。
+pub fn danger_button_icon(
+    markup: &'static str,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    danger_body(Some(markup), label, on_press)
+}
+
+/// [`danger_button`] 与 [`danger_button_icon`] 的同一个身体。
+fn danger_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .h(px(CONTROL_SM))
+            .px_3()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .border_1()
+            .border_color(move || danger_color())
+            .bg(AdaptiveColor::TRANSPARENT)
+            .hover(|this| this.bg(theme().accent))
+            .children(markup.map(|markup| icon(markup, 16.0, move || danger_color())))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || danger_color()),
+            ),
+    )
+}
+
+/// 次要按钮的可禁用版本：禁用交给 `Button` 的 `disabled`，按下不成立、
+/// 无障碍状态也说成禁用，外观退到 50% 不透明。
 ///
-/// 「灰着但还能点」是最容易让人点半天没反应的做法，所以禁用时连 `on_press`
-/// 都不挂——点了什么也不会发生。
+/// 「灰着但还能点」是最容易让人点半天没反应的做法，所以 `disabled` 一定要
+/// 真的传给组件，而不是只把颜色调淡。
 pub fn ghost_button_maybe(
     label: &'static str,
     enabled: bool,
     on_press: impl Fn() + 'static,
 ) -> View {
-    let mut button = view()
-        .h(px(26.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(move || theme().border)
-        .child(
-            text(label)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        );
-    if enabled {
-        button = button
+    ghost_maybe_body(None, label, enabled, on_press)
+}
+
+/// [`ghost_button_maybe`] 的带图标版。
+pub fn ghost_button_maybe_icon(
+    markup: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    ghost_maybe_body(Some(markup), label, enabled, on_press)
+}
+
+/// [`ghost_button_maybe`] 与 [`ghost_button_maybe_icon`] 的同一个身体。
+fn ghost_maybe_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    enabled: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .disabled(!enabled)
+            .disabled_style(|this| this.opacity(0.5))
+            .h(px(CONTROL_SM))
+            .px_3()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .border_1()
+            .border_color(move || theme().input)
+            .bg(AdaptiveColor::TRANSPARENT)
+            .when(enabled, |this| {
+                this.cursor_pointer().hover(|this| this.bg(theme().accent))
+            })
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+            ),
+    )
+}
+
+/// 主按钮：shadcn 的 `default` 变体（`bg-primary`，`h-9`）。
+pub fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
+    primary_body(None, label, on_press)
+}
+
+/// [`primary_button`] 的带图标版。
+pub fn primary_button_icon(
+    markup: &'static str,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    primary_body(Some(markup), label, on_press)
+}
+
+/// [`primary_button`] 与 [`primary_button_icon`] 的同一个身体。
+fn primary_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .h(px(CONTROL_H))
+            .px_4()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
             .cursor_pointer()
             .transition_colors()
-            .duration(140.0)
+            .duration(120.0)
+            .ease_out()
+            .bg(move || theme().primary)
+            .hover(|this| this.opacity(0.9))
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().primary_foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().primary_foreground),
+            ),
+    )
+}
+
+/// 主按钮的可禁用版本：禁用时同 [`ghost_button_maybe`]，
+/// 「灰着但还能点」是最容易让人点半天没反应的做法。
+pub fn primary_button_maybe(
+    label: &'static str,
+    enabled: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    primary_maybe_body(None, label, enabled, on_press)
+}
+
+/// [`primary_button_maybe`] 的带图标版。
+pub fn primary_button_maybe_icon(
+    markup: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    primary_maybe_body(Some(markup), label, enabled, on_press)
+}
+
+/// [`primary_button_maybe`] 与 [`primary_button_maybe_icon`] 的同一个身体。
+fn primary_maybe_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    enabled: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .disabled(!enabled)
+            .disabled_style(|this| this.opacity(0.5))
+            .h(px(CONTROL_H))
+            .px_4()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .bg(move || theme().primary)
+            .when(enabled, |this| this.cursor_pointer())
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().primary_foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().primary_foreground),
+            ),
+    )
+}
+
+/// 启停这类「一个大动作」的按钮：未运行时主色，运行中用 `destructive`，忙时
+/// 禁用（`Button` 的 `disabled` 让点击在组件层面就不成立）。
+pub fn state_button(
+    label: &'static str,
+    danger: bool,
+    busy: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    state_body(None, label, danger, busy, on_press)
+}
+
+/// [`state_button`] 的带图标版：图标随按钮的前景色走（主色底上是
+/// `primary-foreground`）。
+pub fn state_button_icon(
+    markup: &'static str,
+    label: &'static str,
+    danger: bool,
+    busy: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    state_body(Some(markup), label, danger, busy, on_press)
+}
+
+/// [`state_button`] 与 [`state_button_icon`] 的同一个身体。
+fn state_body(
+    markup: Option<&'static str>,
+    label: &'static str,
+    danger: bool,
+    busy: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .disabled(busy)
+            .disabled_style(|this| this.opacity(0.5))
+            .h(px(CONTROL_H))
+            .px_6()
+            .rounded(move || rounded_md())
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .transition_colors()
+            .duration(120.0)
+            .ease_out()
+            .bg(move || {
+                if danger {
+                    danger_color()
+                } else {
+                    theme().primary
+                }
+            })
+            .when(!busy, |this| {
+                this.cursor_pointer().hover(|this| this.opacity(0.9))
+            })
+            .children(markup.map(|markup| icon(markup, 16.0, move || theme().primary_foreground)))
+            .child(
+                text(label)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().primary_foreground),
+            ),
+    )
+}
+
+/// 只放一个图标的方形按钮：卡片头、「关闭」这类小动作。
+///
+/// 图标颜色由调用方给（`accent`），悬停底跟次要按钮一致。
+pub fn icon_button(
+    markup: &'static str,
+    accent: impl IntoReactive<AdaptiveColor>,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .on_press(on_press)
+            .w(px(CONTROL_SM))
+            .h(px(CONTROL_SM))
+            .rounded(move || rounded_md())
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(120.0)
             .ease_out()
             .hover(|this| this.bg(theme().accent))
-            .active(|this| this.scale(0.96))
-            .on_press(on_press);
-    }
-    button
+            // 图标按钮没有文字，读屏软件念的就是这句标签。
+            .accessibility_label(label)
+            .child(icon(markup, 16.0, accent)),
+    )
 }
 
-/// 主按钮：实色底。
-pub fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
-    view()
-        .h(px(28.0))
-        .px_4()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .transition_colors()
-        .transition_transform()
-        .duration(140.0)
-        .ease_out()
-        .hover(|this| this.scale(1.03))
-        .active(|this| this.scale(0.96))
-        .bg(move || theme().primary)
-        .on_press(on_press)
-        .child(
-            text(label)
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().primary_foreground),
-        )
-}
-
-/// 开关：一条胶囊，圆点靠左（关）或靠右（开）。
+/// 开关：shadcn 的 `Switch`（36×20 的胶囊，16dp 的圆点）。
 ///
-/// 没有用「开 / 关」两个字的按钮：这一页有几处开关是**组**级别的（三组内置
-/// 清单），一排「开」字读下来分不清哪个是哪个，圆点的位置一眼就能扫。
+/// 用 `Button` 承载点击与禁用；圆点在左（关）或右（开）。没有用「开 / 关」
+/// 两个字的按钮：这一页有几处开关是**组**级别的（三组内置清单），一排「开」
+/// 字读下来分不清哪个是哪个，圆点的位置一眼就能扫。
 pub fn toggle(on: bool, on_press: impl Fn() + 'static) -> View {
-    view()
-        .w(px(40.0))
-        .h(px(22.0))
-        .p(px(3.0))
-        .flex_row()
-        .items_center()
-        .rounded_full()
-        .cursor_pointer()
-        .transition_colors()
-        .transition_transform()
-        .duration(160.0)
-        .ease_out()
-        .active(|this| this.scale(0.94))
-        .bg(move || {
-            if on {
-                theme().primary
-            } else {
-                // 关态用 `border` 而不是 `muted`：`muted` 在深色主题下与卡片底
-                // 几乎同色，胶囊会整个消失，只剩一个飘着的灰点。
-                theme().border
-            }
-        })
-        .justify_start()
-        .when(on, |this| this.justify_end())
-        .on_press(on_press)
-        .child(
-            view()
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded_full()
-                .bg(move || {
-                    if on {
-                        theme().primary_foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
-        )
+    view().child(
+        button()
+            .on_press(on_press)
+            .w(px(36.0))
+            .h(px(20.0))
+            .p(px(2.0))
+            .flex_row()
+            .items_center()
+            .rounded_full()
+            .cursor_pointer()
+            .transition_colors()
+            .duration(160.0)
+            .ease_out()
+            .bg(move || {
+                if on {
+                    theme().primary
+                } else {
+                    // 关态用 `input`：`muted` 在卡片底上几乎同色，胶囊会整个
+                    // 消失，只剩一个飘着的灰点。
+                    theme().input
+                }
+            })
+            .justify_start()
+            .when(on, |this| this.justify_end())
+            .child(
+                view()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .rounded_full()
+                    .bg(move || theme().background),
+            ),
+    )
 }
 
 /// 一行右对齐的操作按钮（保存这类动作用）。
@@ -453,7 +859,7 @@ pub fn action_row(buttons: Vec<View>) -> View {
 
 /// 一句提示条（错误红、成功绿、普通灰）。
 pub fn note(text_value: String, tone: AdaptiveColor) -> View {
-    view().child(text(text_value).text_xs().text_color(move || tone))
+    view().child(text(text_value).text_sm().text_color(move || tone))
 }
 
 /// 一次保存的结论：绿色是「存下了」，红色是「没存」。

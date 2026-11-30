@@ -18,12 +18,13 @@ use crate::core::split::settings::SplitGroup;
 use crate::core::split::SplitSettings;
 use crate::tr_format;
 
+use super::icons;
 use super::live::Live;
 use super::state;
 use super::widgets::{
     action_row, card_head, card_shell, danger_color, direct_color, field, field_wrapped,
-    ghost_button_maybe, note, note_result, ok_color, primary_button, proxy_color, text_area,
-    text_field, toggle, warn_color, Note,
+    ghost_button_maybe_icon, note, note_result, ok_color, primary_button_icon, proxy_color,
+    text_area, text_field, toggle, warn_color, Note,
 };
 
 /// 这一页的界面状态。
@@ -257,7 +258,8 @@ fn custom_card(ui: SplitUi) -> View {
                 ui.custom_note.set(None);
             },
         ))
-        .child(action_row(vec![primary_button(
+        .child(action_row(vec![primary_button_icon(
+            icons::CHECK,
             t("保存规则", "Save rules"),
             move || {
                 let verdict = state::save_split_custom(ui.custom.get());
@@ -473,7 +475,8 @@ fn outlet_card(ui: SplitUi) -> View {
                 },
             ),
         ))
-        .child(action_row(vec![primary_button(
+        .child(action_row(vec![primary_button_icon(
+            icons::CHECK,
             t("保存出口", "Save outlet"),
             move || {
                 let verdict =
@@ -563,7 +566,8 @@ fn update_card(live: Signal<Live>) -> impl IntoElement {
                 )
                 .to_string(),
             ),
-            ghost_button_maybe(
+            ghost_button_maybe_icon(
+                icons::RELOAD,
                 t("立即更新", "Update now"),
                 !update.is_busy(),
                 move || state::update_split_lists(),

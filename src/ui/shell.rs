@@ -1,8 +1,8 @@
-//! 整窗骨架：顶部状态栏 + 左侧导航 + 内容区。
+//! 整窗骨架：左侧导航 + 内容区（窗口标题栏交给系统画）。
 //!
-//! 视觉取向是「隧道控制台」而不是设置向导：深空蓝底、青色主色（直连）配
-//! 紫色（代理）、状态光点、等宽数字。所有颜色都从 `themes/*.json` 的语义 token
-//! 取，浅色 / 深色各一套，切换外观时不用改一行代码。
+//! 观感走 nsh 的默认：系统标题栏、`themes/default.json`（shadcn/ui 的中性色）
+//! 和按主题 `--radius` 派生的圆角。界面里没有自绘的装饰——渐变品牌块、霓虹
+//! 状态色带、导航的竖亮条都删掉了；控件的外观与点击行为集中在 [`widgets`]。
 //!
 //! 组件只跑一次：读信号的地方一律写成闭包（`.bg(move || …)`）或包进
 //! `dynamic(move || …)`，否则切页、状态变化时界面不会跟着变。
@@ -17,8 +17,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use nsh_base::plot::{BandScale, Scale, bar, plot};
 use nsh_base::theme;
-use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
+use nsh_core::element::{RowAccessor, Rows};
+use nsh_core::desktop::WindowAttributes;
 use nsh_core::geometry::Size;
 use nsh_core::element::desktop::{
     MenuItem, TrayClickEvent, current_window, on_quit_request, quit, set_tray, tray,
@@ -32,37 +34,31 @@ use crate::core::i18n::{LangSetting, t};
 use crate::core::logs::LogKind;
 use crate::core::paths;
 use crate::core::single_instance;
-use crate::core::split::service::TrendBucket;
-use crate::core::traffic::RouteTraffic;
+use crate::core::split::service::TREND_BUCKETS;
+use crate::core::traffic::HISTORY_LEN;
 use crate::tr_format;
 
 use super::live::{Live, bytes_text, rate_text};
 use super::page::Page;
 use super::state::LogFilter;
 use super::widgets::{danger_color, direct_color, info_color, ok_color, proxy_color, warn_color};
-use super::widgets::{action_row, card_head, card_shell, chip, chips, field};
+use super::widgets::{action_row, card_head, card_shell, chip, chip_icon, chips, field};
+use super::widgets::{
+    ghost_button_maybe_icon, ghost_button_with_icon, primary_button_maybe_icon, toggle,
+};
 use super::{
-    network, palette, profile, split, state, widgets,
+    icons, network, palette, profile, split, state, widgets,
 };
 
-/// 顶栏高度。
-const TOP_BAR_HEIGHT: f32 = 52.0;
 /// 左侧导航宽度。
 const RAIL_WIDTH: f32 = 196.0;
-/// 导航行高。
-const NAV_ROW_HEIGHT: f32 = 36.0;
+/// 导航行高：shadcn 侧边栏的 `h-8`，行间 4dp。
+const NAV_ROW_HEIGHT: f32 = 32.0;
 /// 流量图的高度（不含图例与刻度）。
 ///
 /// 72dp 是「900×650 的默认窗口里，仪表盘一屏放得下」的结果：状态卡 + 这张图
 /// + 下面两张信息卡加起来刚好不滚。窗口拉小的时候整页可以滚（见 [`dashboard`]）。
 const CHART_HEIGHT: f32 = 72.0;
-
-/// 窗口右上角留给系统最小化 / 最大化 / 关闭三个按钮的宽度。
-///
-/// 自绘顶栏之后这三个按钮仍由系统画在窗口右上角：每个 46dp，一共三个
-/// （`nsh-platform-windows` 的 `BUTTON_WIDTH` × `caption_buttons().len()`），
-/// 顶栏右侧要空出这段，否则配色选择器会被压在按钮底下。
-const CAPTION_BUTTONS_WIDTH: f32 = 138.0;
 
 /// 日志面板的界面状态：过滤档、是否跟随、滚动句柄。
 ///
@@ -102,6 +98,9 @@ struct Ui {
     profiles: profile::ProfileUi,
     splits: split::SplitUi,
     networks: network::NetworkUi,
+    /// 当前配色（`themes/*.json`）与明暗偏好：入口在「程序与日志」页的界面卡。
+    palette: Signal<Palette>,
+    theme: Signal<ThemeSetting>,
     /// 整窗重建的计数器：切界面语言时 +1。
     ///
     /// 颜色走响应式的 `theme()`，改一个 token 全窗自己换；界面文字不是——
@@ -117,14 +116,15 @@ struct Ui {
     page_scroll: ElementRef,
 }
 
-/// 整窗骨架。
-pub fn shell() -> impl IntoElement {    let page = signal(Page::Dashboard);
+/// 整窗骨架：左侧导航 + 内容区（窗口标题栏交给系统画）。
+pub fn shell() -> impl IntoElement {
+    let page = signal(Page::Dashboard);
     let live = signal(Live::now());
     // 本地校验的错误（「还没下载 tun2proxy」这种）走这里，内核给出的
     // 「上游不通」「会话打满」从快照里读，两条都显示在仪表盘的提示条上。
     let error = signal(Option::<String>::None);
-    // 配色是整窗共用的一个值：顶栏上的选择器改它，`palette::apply` 顺手把
-    // 新的 token 换上去，整窗按 token 重绘。
+    // 配色是整窗共用的一个值：界面卡上改它，`palette::apply` 顺手把新的 token
+    // 换上去，整窗按 token 重绘。
     let palette = signal(palette::initial(
         state::config().map(|config| config.palette).unwrap_or_default(),
     ));
@@ -139,11 +139,13 @@ pub fn shell() -> impl IntoElement {    let page = signal(Page::Dashboard);
         profiles: profile::ProfileUi::new(),
         splits: split::SplitUi::new(),
         networks: network::NetworkUi::new(),
+        palette,
+        theme: theme_setting,
         rebuild,
         page_scroll: element_ref(),
     };
     // 根组件只跑一次，窗口属性也在这里设一次。
-    hide_system_title_bar();
+    configure_window();
     // 之后所有「活起来」的部分都在这里挂上：每秒刷新、托盘、关闭策略、
     // 单实例唤回。
     start_polling(live);
@@ -162,15 +164,9 @@ pub fn shell() -> impl IntoElement {    let page = signal(Page::Dashboard);
             let _ = ui.rebuild.get();
             view()
                 .size_full()
-                .flex_col()
-                .child(top_bar(live, palette, theme_setting))
-                .child(
-                    view()
-                        .flex_1()
-                        .flex_row()
-                        .child(rail(page, live))
-                        .child(content(page, live, error, ui)),
-                )
+                .flex_row()
+                .child(rail(page, live))
+                .child(content(page, live, error, ui))
                 // 启停蒙版：整窗盖住，带 spinner 和「在等哪一步」的文案。
                 .child(busy_mask(live))
         }))
@@ -295,24 +291,21 @@ fn handle_quit_request() {
     });
 }
 
-/// 去掉系统标题栏，让顶栏从窗口最上沿开始画。
+/// 窗口属性：系统标题栏（nsh 的默认外观）+ 关闭按钮先问我们。
 ///
-/// 系统标题栏是浅灰蓝的，压在深色控制台上非常突兀；隐藏之后窗口的客户区
-/// 一直顶到边上，最小化 / 最大化 / 关闭三个按钮仍由系统画在右上角，拖动窗口
-/// 靠顶栏上的 `window_drag`。
-fn hide_system_title_bar() {
-    let mut title_bar = TitleBarOptions::default();
-    title_bar.style = TitleBarStyle::Hidden;
-    // 高度和顶栏对齐：系统按这个高度画右上角那三个按钮。
-    title_bar.height = Some(px(TOP_BAR_HEIGHT));
+/// 上一版把系统标题栏藏起来、自己画了一条顶栏（渐变品牌块、状态胶囊、明暗
+/// 三段、配色色块）。那是纯自绘：拖动区、给右上角三个按钮让位、窗口变窄时的
+/// 挤压全是硬算的，外观也和 nsh 的默认窗口对不上。现在回到默认：标题栏与
+/// 最小化 / 最大化 / 关闭都由系统画，界面只负责内容。
+///
+/// 明暗与配色没有丢，入口移到「程序与日志」页的「窗口与界面」卡里。
+fn configure_window() {
     let mut attributes = WindowAttributes::default();
-    attributes.title_bar = Some(title_bar);
     // 关窗由 [`intercept_close`] 决定，不让 nsh 直接销毁窗口。
     attributes.close_on_press = Some(false);
     // 最小尺寸定死在 880×560（逻辑点）：
     //
-    // * 窄到 800 物理像素时，顶栏那串控件会把品牌名挤没、仪表盘的「直连 ↓ /
-    //   直连 ↑ / 代理 ↓ / 代理 ↑」四个速率从一行摊成四行，卡片被撑成一条；
+    // * 窄到 800 物理像素时，仪表盘的四个速率会从一行摊成四行，卡片被撑成一条；
     // * 再往下拖还会低于内容需要的高度，窗口直接变成用不了的形状。
     //
     // 880 是「四个速率 + 启动按钮」还排得下一行」的下限；560 高在 1366×768 的
@@ -324,288 +317,6 @@ fn hide_system_title_bar() {
     current_window().set(attributes);
 }
 
-/// 顶栏：品牌、状态灯、明暗切换、配色选择器、版本号。
-///
-/// 拖动区只覆盖**左半区**（品牌方块 + 名字 + 中间空白），右侧那串控件不在拖动
-/// 区里。这是实测出来的边界，不是偏好：
-///
-/// * 拖动区如果只给「中间那段空白」，窗口一窄空白就被挤没，用户拖着标题栏
-///   纹丝不动；
-/// * 反过来把整条顶栏标成拖动区也不行——Windows 后端按下时先按标题栏处理，
-///   里面那几个用 `dynamic()` 包着的色块和分段开关收不到 `on_press`，点了
-///   没反应（`window_drag(false)` 标在容器上也没能救回来）。
-///
-/// 所以左边的牌子负责拖，右边的控件保持「普通元素」，两边都不吃亏。
-fn top_bar(
-    live: Signal<Live>,
-    palette: Signal<Palette>,
-    theme_setting: Signal<ThemeSetting>,
-) -> impl IntoElement {
-    view()
-        .h(px(TOP_BAR_HEIGHT))
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .pl_4()
-        .pr(px(CAPTION_BUTTONS_WIDTH))
-        .bg(move || theme().sidebar)
-        .border_b_1()
-        .border_color(move || theme().sidebar_border)
-        .child(
-            view()
-                .flex_1()
-                .h_full()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                // 窗口拉窄时这一块会被压到比文字还窄：不裁切的话「Tun2Proxy」
-                // 和副标题直接盖到右边那排控件身上（未启动胶囊背后透出品牌名）。
-                .overflow_hidden()
-                .window_drag(true)
-                .child(brand_mark())
-                .child(
-                    view()
-                        .flex_col()
-                        .gap_1()
-                        .overflow_hidden()
-                        .child(
-                            text("Tun2Proxy")
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().foreground)
-                                .truncate(),
-                        )
-                        .child(
-                            text(t("隧道控制台", "Tunnel console"))
-                                .text_xs()
-                                .text_color(move || theme().muted_foreground)
-                                .truncate(),
-                        ),
-                ),
-        )
-        .child(status_pill(live))
-        .child(appearance_segments(theme_setting))
-        .child(palette_picker(palette))
-        .child(
-            view()
-                .h(px(24.0))
-                .px_2()
-                .rounded_full()
-                .items_center()
-                .justify_center()
-                .bg(move || theme().accent)
-                .child(
-                    text(move || format!("v{APP_VERSION}"))
-                        .text_xs()
-                        .tabular_nums()
-                        .text_color(move || theme().muted_foreground),
-                ),
-        )
-}
-
-/// 品牌方块：青色到紫色的渐变，控制台里唯一的「装饰」。
-fn brand_mark() -> impl IntoElement {
-    view()
-        .w(px(26.0))
-        .h(px(26.0))
-        .rounded_md()
-        .items_center()
-        .justify_center()
-        .bg_linear_to_br()
-        .gradient_from(theme().chart_1)
-        .gradient_to(theme().chart_2)
-        .child(
-            text("T")
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(move || theme().primary_foreground),
-        )
-}
-
-/// 状态胶囊：光点 + 一句话。
-fn status_pill(live: Signal<Live>) -> impl IntoElement {
-    dynamic(move || {
-        let snapshot = live.get();
-        let active = snapshot.is_active();
-        // 未启动时让光点呼吸：nsh 的 `animate-pulse`，不用自己起定时器；
-        // 启动 / 停止这两个过渡态改成快一点的双闪，和呼吸区分开。
-        // 尺寸都取 4 的倍数：125% 缩放下 6dp 是 7.5 个物理像素，圆点边缘
-        // 会被抗锯齿拉成毛边；8dp 正好落在 10 个物理像素上。
-        let light = view()
-            .w(px(8.0))
-            .h(px(8.0))
-            .rounded_full()
-            .bg(if active { ok_color() } else { warn_color() });
-        let light = if snapshot.is_busy() {
-            light.animate_ping()
-        } else if active {
-            light
-        } else {
-            light.animate_pulse()
-        };
-        view()
-            .h(px(26.0))
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .pl_2()
-            .pr_3()
-            .rounded_full()
-            // 胶囊底用 `accent` 而不是 `muted`：四套主题里浅色的 muted 和顶栏
-            // 的 sidebar 只差一两个色阶，没描边之后整块看不出来；accent 比
-            // sidebar 深一档，深色下又比 muted 亮一档，两种明暗都站得住。
-            .bg(move || theme().accent)
-            .child(light)
-            .child(
-                text(snapshot.status_label())
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || theme().secondary_foreground),
-            )
-    })
-}
-
-/// 明暗切换：跟随系统 / 浅色 / 深色，三段平铺，点哪个是哪个。
-///
-/// 做成三段而不是「点一下循环」：切换是可逆的状态，按钮上看得见当前在哪一档，
-/// 也不用猜下一次会跳到哪儿。
-fn appearance_segments(theme_setting: Signal<ThemeSetting>) -> impl IntoElement {
-    view()
-        .h(px(26.0))
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .rounded_full()
-        .bg(move || theme().accent)
-        .child(segment(ThemeSetting::Auto, theme_setting))
-        .child(segment(ThemeSetting::Light, theme_setting))
-        .child(segment(ThemeSetting::Dark, theme_setting))
-}
-
-/// 明暗切换里的一格。
-///
-/// 选中态用主色实心块：深色底色下「比旁边稍亮一点」几乎看不出来，实心色块
-/// 一眼就能认出当前在哪一档。
-fn segment(setting: ThemeSetting, theme_setting: Signal<ThemeSetting>) -> impl IntoElement {
-    dynamic(move || {
-        let chosen = theme_setting.get() == setting;
-        view()
-            .h(px(18.0))
-            .px_2()
-            .rounded_full()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            // 没选中的格子悬停时先浮出一层底色，按下去再缩一点点。
-            // 悬停色用 `secondary`：胶囊底已经是 `accent`，再用 accent 就看不
-            // 出变化；secondary 在各套主题里都比 accent 浅一点（深色下是浅一
-            // 档的灰），两种明暗都看得出鼠标在哪。
-            .when(!chosen, |this| this.hover(|state| state.bg(theme().secondary)))
-            .transition_colors()
-            .transition_transform()
-            .duration(140.0)
-            .ease_out()
-            .active(|this| this.scale(0.95))
-            .bg(move || {
-                if theme_setting.get() == setting {
-                    theme().primary
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .on_press(move || {
-                if theme_setting.get() == setting {
-                    return;
-                }
-                theme_setting.set(setting);
-                palette::apply_appearance(setting);
-            })
-            .child(
-                text(setting.label())
-                    .text_xs()
-                    .font_weight(if chosen {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(move || {
-                        if theme_setting.get() == setting {
-                            theme().primary_foreground
-                        } else {
-                            theme().muted_foreground
-                        }
-                    }),
-            )
-    })
-}
-
-/// 配色选择器：当前配色名 + 四个色块，点一下就整套换掉。
-///
-/// 没用下拉框：nsh 的 `select` 是无样式的基础件，自己拼一个下拉还要处理
-/// 弹出层和键盘；四套配色本来就是常量，一排色块更直接——看见颜色就点，
-/// 也不用先读名字。
-fn palette_picker(palette: Signal<Palette>) -> impl IntoElement {
-    view()
-        .h(px(26.0))
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .rounded_full()
-        .bg(move || theme().accent)
-        .child(
-            text(move || palette.get().label())
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(swatch(Palette::ALL[0], palette))
-        .child(swatch(Palette::ALL[1], palette))
-        .child(swatch(Palette::ALL[2], palette))
-        .child(swatch(Palette::ALL[3], palette))
-}
-
-/// 一个配色色块：选中的加一圈前景色描边，未选中的描边透明。
-///
-/// 描边用前景色而不是主色：描边和色块本身经常是同一个颜色（极光紫的主色就是
-/// 紫色，正好压在紫色块上），换成前景色才有对比。
-///
-/// 颜色画在**这个**节点上，不在里面再套一个带底色的小方块：nsh 的点击命中
-/// 落在最上层那个有底色的节点上，套一层子方块会把点击吃掉，只有点到描边
-/// 才响应。
-fn swatch(item: Palette, palette: Signal<Palette>) -> impl IntoElement {
-    dynamic(move || {
-        view()
-            .w(px(16.0))
-            .h(px(16.0))
-            .rounded_sm()
-            .bg(palette::swatch(item))
-            .border_1()
-            .border_color(move || {
-                if palette.get() == item {
-                    theme().foreground
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .cursor_pointer()
-            // 悬停放大、按下缩回去：手指能摸到的反馈。
-            // 140ms + ease-out：够快，跟得上手；有收尾，不像硬切。
-            .transition_transform()
-            .duration(140.0)
-            .ease_out()
-            .hover(|this| this.scale(1.18))
-            .active(|this| this.scale(0.9))
-            .on_press(move || {
-                if palette.get() == item {
-                    return;
-                }
-                palette.set(item);
-                palette::apply(item);
-            })
-    })
-}
-
 /// 左侧导航 + 底部的内核版本。
 fn rail(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
     view()
@@ -613,13 +324,12 @@ fn rail(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
         .h_full()
         .flex_col()
         .gap_1()
-        .py_4()
-        .px_3()
+        .p_3()
         .bg(move || theme().sidebar)
         .border_r_1()
         .border_color(move || theme().sidebar_border)
         .child(
-            view().px_3().pb_2().child(
+            view().px_2().pb_1().child(
                 text(t("导航", "NAVIGATION"))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
@@ -635,53 +345,55 @@ fn rail(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
         .child(rail_footer(live))
 }
 
-/// 一个导航项：选中时左侧亮起一条竖线。
+/// 一个导航项：shadcn 侧边栏的样子（`h-8`、`rounded-md`，选中与悬停都用
+/// `sidebar-accent` 作底），左边一个 16dp 的图标。
+///
+/// 之前那版在选中项左边亮一条 4dp 的竖线、悬停时整行右移 2dp。竖线是自己加
+/// 的装饰，nsh 的侧边栏默认没有；位移在滚轮/触控板上还会跟手抖，两样都去掉。
 fn nav_item(page_item: Page, page: Signal<Page>) -> impl IntoElement {
     dynamic(move || {
         let chosen = page.get() == page_item;
-        let bar = view().w(px(4.0)).h(px(16.0)).rounded_full();
-        let bar = if chosen {
-            bar.bg(theme().primary)
-        } else {
-            bar.bg(theme().sidebar)
-        };
-        let row = view()
+        view()
             .h(px(NAV_ROW_HEIGHT))
-            .px_3()
-            .rounded_md()
+            .px_2()
+            .rounded(move || widgets::rounded_control())
             .flex_row()
             .items_center()
-            .gap_3()
+            .gap_2()
             .cursor_pointer()
-            // 悬停时整行往右挪一格并浮起底色，按下再沉一下。
             .transition_colors()
-            .transition_transform()
-            .duration(140.0)
+            .duration(120.0)
             .ease_out()
-            .hover(|state| state.bg(theme().sidebar_accent).translate_x(px(2.0)))
-            .active(|state| state.translate_y(px(1.0)))
-            .on_press(move || page.set(page_item));
-        let row = if chosen {
-            row.bg(theme().sidebar_accent)
-        } else {
-            row
-        };
-        row.child(bar).child(
-            text(page_item.label())
-                .text_sm()
-                .font_weight(if chosen {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(move || {
+            .hover(|state| state.bg(theme().sidebar_accent))
+            .when(chosen, |this| this.bg(theme().sidebar_accent))
+            .on_press(move || page.set(page_item))
+            .child(icons::icon(
+                page_item.icon(),
+                16.0,
+                move || {
                     if page.get() == page_item {
                         theme().sidebar_accent_foreground
                     } else {
                         theme().sidebar_foreground
                     }
-                }),
-        )
+                },
+            ))
+            .child(
+                text(page_item.label())
+                    .text_sm()
+                    .font_weight(if chosen {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(move || {
+                        if page.get() == page_item {
+                            theme().sidebar_accent_foreground
+                        } else {
+                            theme().sidebar_foreground
+                        }
+                    }),
+            )
     })
 }
 
@@ -693,7 +405,7 @@ fn rail_footer(live: Signal<Live>) -> impl IntoElement {
             .flex_col()
             .gap_1()
             .p_3()
-            .rounded_lg()
+            .rounded(move || widgets::rounded_control())
             .bg(move || theme().muted)
             .child(
                 text(t("隧道内核", "Tunnel core"))
@@ -764,7 +476,10 @@ fn page_body(
     }
 }
 
-/// 页面标题 + 右侧一句实时读数。
+/// 页面标题 + 右侧实时状态。
+///
+/// 顶栏没了之后，状态灯挪到这里：页面标题一行本来就留白，服务状态和内核
+/// 版本正好贴着右边，看哪一页都看得见。
 fn header(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
     view()
         .flex_row()
@@ -787,21 +502,25 @@ fn header(page: Signal<Page>, live: Signal<Live>) -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 ),
         )
-        .child(
-            dynamic(move || {
-                let snapshot = live.get();
-                text(move || {
-                    format!(
+        .child(dynamic(move || {
+            let snapshot = live.get();
+            let active = snapshot.is_active();
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(dot(if active { ok_color() } else { warn_color() }, 8.0, !active))
+                .child(
+                    text(format!(
                         "{} · {}",
                         snapshot.status_label(),
-                        live.get().binary_label()
-                    )
-                })
-                .text_xs()
-                .tabular_nums()
-                .text_color(move || theme().muted_foreground)
-            }),
-        )
+                        snapshot.binary_label()
+                    ))
+                    .text_sm()
+                    .tabular_nums()
+                    .text_color(move || theme().muted_foreground),
+                )
+        }))
 }
 
 /// 仪表盘：提示条 + 状态卡 + 两张趋势图 + 当前配置 + 两张信息卡 + 日志预览。
@@ -850,6 +569,7 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
                 move || {
                     let text_value = error.get().unwrap_or_default();
                     banner(
+                        icons::FAILED,
                         warn_color(),
                         t("启动没有成功", "Could not start"),
                         text_value,
@@ -864,6 +584,7 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
                 move || {
                     let reason = live.with(|snapshot| snapshot.blocked.clone()).unwrap_or_default();
                     banner(
+                        icons::WARNING,
                         warn_color(),
                         t("上游代理连不通", "The upstream proxy is unreachable"),
                         reason,
@@ -877,6 +598,7 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
                 move || live.get().sessions_full,
                 || {
                     banner(
+                        icons::INFO,
                         info_color(),
                         t("会话名额已打满", "Session limit reached"),
                         t(
@@ -891,8 +613,12 @@ fn banners(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElemen
         )
 }
 
-/// 一条提示：左边一道色条，右边标题 + 说明（+ 可选关闭）。
+/// 一条提示：shadcn 的 `alert`（描边卡片，左边一个状态图标）。
+///
+/// 上一版左边是一条 4dp 的霓虹色条。默认的样子没有色条：提示靠描边卡片和一个
+/// 语义色图标区分，标题用前景色、说明用 `muted-foreground`。
 fn banner(
+    markup: &'static str,
     accent: AdaptiveColor,
     title: &'static str,
     detail: String,
@@ -901,14 +627,14 @@ fn banner(
     let row = view()
         .w_full()
         .flex_row()
-        .items_center()
+        .items_start()
         .gap_3()
-        .p_3()
-        .rounded_lg()
+        .p_4()
+        .rounded(move || widgets::rounded_control())
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
-        .child(view().w(px(4.0)).h(px(28.0)).rounded_full().bg(accent))
+        .child(view().pt(px(2.0)).child(icons::icon(markup, 16.0, accent)))
         .child(
             view()
                 .flex_1()
@@ -916,120 +642,91 @@ fn banner(
                 .gap_1()
                 .child(
                     text(title)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent),
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().foreground),
                 )
                 .child(
                     text(detail)
-                        .text_xs()
+                        .text_sm()
                         .text_color(move || theme().muted_foreground),
                 ),
         );
     match dismiss {
-        Some(dismiss) => row.child(
-            view()
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded_full()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|this| this.bg(theme().accent))
-                .on_press(move || dismiss())
-                .child(
-                    text("×")
-                        .text_sm()
-                        .text_color(move || theme().muted_foreground),
-                ),
-        ),
+        Some(dismiss) => row.child(widgets::icon_button(
+            icons::CROSS,
+            move || theme().muted_foreground,
+            t("关闭提示", "Dismiss"),
+            move || dismiss(),
+        )),
         None => row,
     }
 }
 
-/// 状态卡：顶上一条霓虹色带 + 大号状态 + 启动按钮 + 两路当前速率。
+/// 状态卡：服务状态 + 启动按钮 + 两路当前速率。
+///
+/// 上一版顶上压了一条「直连色 → 代理色」的渐变霓虹带，是整窗最显眼的装饰。
+/// 默认的样子不需要它：就是一张普通卡片，状态靠状态点和字号区分。
 fn hero(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
     dynamic(move || {
         let snapshot = live.get();
         let active = snapshot.is_active();
-        view()
-            .w_full()
-            .flex_col()
-            .rounded_xl()
-            .overflow_hidden()
-            .border_1()
-            .border_color(move || theme().border)
-            .bg(move || theme().card)
-            .child(
-                // 状态色带：直连（青）→ 代理（紫），整个界面的「信号灯」。
-                // 高度 4dp：3dp 在 125% 缩放下是 3.75 个物理像素，渐变边缘
-                // 会压在半透明像素上，看着像脏了一条。
-                view()
-                    .w_full()
-                    .h(px(4.0))
-                    .bg_linear_to_r()
-                    .gradient_from(theme().chart_1)
-                    .gradient_to(theme().chart_2),
-            )
+        widgets::card_shell()
+            .flex_row()
+            .items_center()
+            .gap_6()
             .child(
                 view()
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .gap_6()
-                    .p_5()
+                    .flex_col()
+                    .gap_2()
                     .child(
                         view()
-                            .flex_col()
+                            .flex_row()
+                            .items_center()
                             .gap_2()
+                            .child(dot(
+                                if active { ok_color() } else { warn_color() },
+                                8.0,
+                                !active,
+                            ))
                             .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(dot(
-                                        if active { ok_color() } else { warn_color() },
-                                        10.0,
-                                        !active,
-                                    ))
-                                    .child(
-                                        text(t("隧道状态", "TUNNEL STATUS"))
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                text(snapshot.status_label())
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(
-                                text(match snapshot.status_detail() {
-                                    Some(detail) => detail,
-                                    None => t(
-                                        "启动后这里显示直连与代理的实时速率。",
-                                        "Rates for direct and proxied traffic appear here once the tunnel runs.",
-                                    )
-                                    .to_string(),
-                                })
-                                .text_xs()
-                                .text_color(move || theme().muted_foreground),
+                                text(t("隧道状态", "Tunnel status"))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().muted_foreground),
                             ),
                     )
-                    // 四个速率分两两一组，窗口拉窄时换行而不是被卡片边缘切掉
-                    // （「代理 ↓」只剩半个数字）。占位用 `flex_1` 吃掉中间的空
-                    // 白，同时给自己一个「不超过剩余宽度」的约束，`flex_wrap`
-                    // 才有机会生效。
+                    .child(
+                        text(snapshot.status_label())
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        text(match snapshot.status_detail() {
+                            Some(detail) => detail,
+                            None => t(
+                                "启动后这里显示直连与代理的实时速率。",
+                                "Rates for direct and proxied traffic appear here once the tunnel runs.",
+                            )
+                            .to_string(),
+                        })
+                        .text_sm()
+                        .text_color(move || theme().muted_foreground),
+                    ),
+            )
+            // 四个速率排成两行两列（直连 ↓/↑ 一行，代理 ↓/↑ 一行）：默认窗口
+            // 900 宽时一行放不下四个数字 + 启动按钮，挤起来会折成 3 + 1，看着
+            // 像漏了一格。
+            .child(
+                view()
+                    .flex_col()
+                    .gap_2()
                     .child(
                         view()
-                            .flex_1()
                             .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_end()
-                            .gap_4()
+                            .items_end()
+                            .gap_6()
                             .child(metric(
                                 t("直连 ↓", "Direct ↓"),
                                 rate_text(snapshot.direct.1),
@@ -1039,7 +736,13 @@ fn hero(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
                                 t("直连 ↑", "Direct ↑"),
                                 rate_text(snapshot.direct.0),
                                 direct_color(),
-                            ))
+                            )),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_end()
+                            .gap_6()
                             .child(metric(
                                 t("代理 ↓", "Proxy ↓"),
                                 rate_text(snapshot.proxy.1),
@@ -1050,17 +753,17 @@ fn hero(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
                                 rate_text(snapshot.proxy.0),
                                 proxy_color(),
                             )),
-                    )
-                    .child(tunnel_button(live, error)),
+                    ),
             )
+            .child(view().flex_1())
+            .child(tunnel_button(live, error))
     })
 }
-
-/// 主按钮：未运行时「启动」，运行中「停止」。
+/// 主按钮：未运行时「启动」，运行中「停止」，忙时禁用。
 ///
 /// 启动 / 停止中不接点击：内核那两次调用都不是幂等的（连点会起两条检测线程，
 /// 后一条必然回一句「服务已经在运行」，把前一条的结论盖掉）；这期间整窗还有
-/// 蒙版挡着。
+/// 蒙版挡着。禁用状态由 `Button` 的 `disabled` 负责，不是把颜色调灰就算完。
 fn tunnel_button(live: Signal<Live>, error: Signal<Option<String>>) -> impl IntoElement {
     dynamic(move || {
         let snapshot = live.get();
@@ -1071,29 +774,12 @@ fn tunnel_button(live: Signal<Live>, error: Signal<Option<String>>) -> impl Into
         } else {
             t("启动", "Start")
         };
-        view()
-            .h(px(38.0))
-            .px_6()
-            .rounded_full()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .transition_transform()
-            .transition_colors()
-            .duration(150.0)
-            .ease_out()
-            // 悬停再抬一点，按下缩回去；不可点时保持原样，别骗用户的手指。
-            .when(!busy, |this| this.hover(|this| this.scale(1.04)).active(|this| this.scale(0.96)))
-            .bg(move || {
-                if busy {
-                    theme().muted
-                } else if live.get().is_active() {
-                    danger_color()
-                } else {
-                    theme().primary
-                }
-            })
-            .on_press(move || {
+        widgets::state_button_icon(
+            if active { icons::STOP } else { icons::PLAY },
+            label,
+            active,
+            busy,
+            move || {
                 let snapshot = live.get();
                 if snapshot.is_busy() {
                     return;
@@ -1106,23 +792,11 @@ fn tunnel_button(live: Signal<Live>, error: Signal<Option<String>>) -> impl Into
                     Ok(()) => error.set(None),
                     Err(message) => error.set(Some(message)),
                 }
-            })
-            .child(
-                text(label)
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || {
-                        if live.get().is_busy() {
-                            theme().muted_foreground
-                        } else {
-                            theme().primary_foreground
-                        }
-                    }),
-            )
+            },
+        )
     })
 }
-
-/// 一列指标：小标题 + 大数字。
+/// 一列指标：小标题 + 数字。
 fn metric(label: &'static str, value: String, accent: AdaptiveColor) -> impl IntoElement {
     view()
         .flex_col()
@@ -1130,7 +804,7 @@ fn metric(label: &'static str, value: String, accent: AdaptiveColor) -> impl Int
         .items_end()
         .child(
             text(label)
-                .text_xs()
+                .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
         .child(
@@ -1164,10 +838,10 @@ fn traffic_card(live: Signal<Live>) -> impl IntoElement {
                 view()
                     .w_full()
                     .h(px(CHART_HEIGHT))
-                    .rounded_lg()
+                    .rounded(move || widgets::rounded_control())
                     .overflow_hidden()
                     .bg(move || theme().muted)
-                    .child(traffic_plot(live)),
+                    .child(dynamic(move || traffic_plot(live))),
             )
             .child(
                 view()
@@ -1240,59 +914,75 @@ fn legend(
         )
 }
 
-/// 图本身：一列一列叠出来的面积。
-fn traffic_plot(live: Signal<Live>) -> impl IntoElement {
-    dynamic(move || {
-        let snapshot = live.get();
-        if snapshot.history.is_empty() {
-            return view()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(
-                    text(t(
-                        "开始运行后这里会画出两分钟内的流量。",
-                        "Traffic for the last two minutes appears here once it runs.",
-                    ))
-                    .text_xs()
-                    .text_color(move || theme().muted_foreground),
-                );
-        }
-        // 纵轴取两路之和的峰值：两段高度相加不超过图高，比例才是真的。
-        let peak = snapshot.peak().max(1) as f32;
-        let columns = snapshot
-            .history
-            .iter()
-            .map(|sample| plot_column(sample, peak))
-            .collect::<Vec<_>>();
-        view().size_full().flex_row().items_end().children(columns)
-    })
+/// 图里还没有数据时那句占位说明。
+fn empty_chart(hint: &'static str) -> impl IntoElement {
+    view()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .child(
+            text(hint)
+                .text_xs()
+                .text_color(move || theme().muted_foreground),
+        )
 }
 
-/// 一秒的柱子：下面直连、上面代理。
-fn plot_column(sample: &RouteTraffic, peak: f32) -> AnyElement {
-    let scaled = |bytes: u64| {
-        let height = bytes as f32 / peak * CHART_HEIGHT;
-        // 有一点流量就至少画 1dp，否则低速时整张图看起来是空的。
-        let floor = if bytes > 0 { 1.0 } else { 0.0 };
-        px(height.max(floor))
-    };
-    view()
-        .flex_1()
-        .h_full()
-        .flex_col()
-        .justify_end()
+/// 柱状图的 x 刻度：一格一根柱子，按 `bands` 格固定宽度。
+///
+/// 固定格数（不是「有几根画几根」）是必要的：刚开始运行时历史只有几秒，不固定
+/// 的话每来一秒柱子宽度就变一次，图会往前抽动。
+fn band_scale(bands: usize) -> Scale {
+    let mut scale = BandScale::default();
+    // 柱与柱之间留两成缝：紧挨着的一整片看不出是一秒一根。
+    scale.padding_inner = percentage(0.2);
+    scale.band_count = Some(bands as u32);
+    Scale::Band(scale)
+}
+
+/// 图本身：nsh 的 plot，两根叠起来的柱（直连在下、代理在上）。
+///
+/// 以前是一列一列自己拼的 `view()`：每根柱子算高度、按峰值缩放、还要给「有一点
+/// 流量就至少 1dp」兜底。现在交给 `plot` 的堆叠柱——刻度、堆叠顺序、取整都是
+/// 组件的责任，窗口拉宽拉窄也不用重算。
+fn traffic_plot(live: Signal<Live>) -> AnyElement {
+    let snapshot = live.get();
+    if snapshot.history.is_empty() {
+        return empty_chart(t(
+            "开始运行后这里会画出两分钟内的流量。",
+            "Traffic for the last two minutes appears here once it runs.",
+        ))
+        .into_element();
+    }
+    let rows = Rows::from_columns(
+        snapshot.history.len(),
+        [
+            (
+                "direct".into(),
+                snapshot.history.iter().map(|s| s.direct.down as f64).collect(),
+            ),
+            (
+                "proxy".into(),
+                snapshot.history.iter().map(|s| s.proxy.down as f64).collect(),
+            ),
+        ],
+    );
+    plot()
+        .data(rows)
+        .x_scale(band_scale(HISTORY_LEN))
+        .interactive(false)
+        .accessibility_label(t("实时流量", "Live traffic"))
+        .size_full()
         .child(
-            view()
-                .w_full()
-                .h(scaled(sample.proxy.down))
-                .bg(proxy_color()),
+            bar()
+                .value(RowAccessor::key("direct"))
+                .stack("down")
+                .fill_color(direct_color()),
         )
         .child(
-            view()
-                .w_full()
-                .h(scaled(sample.direct.down))
-                .bg(direct_color()),
+            bar()
+                .value(RowAccessor::key("proxy"))
+                .stack("down")
+                .fill_color(proxy_color()),
         )
         .into_element()
 }
@@ -1332,9 +1022,13 @@ fn env_card() -> impl IntoElement {
         view()
             .flex_col()
             .gap_2()
-            .child(path_row(t("配置", "Config"), paths::config_path()))
-            .child(path_row(t("二进制", "Binaries"), paths::bin_dir()))
-            .child(path_row(t("日志", "Logs"), paths::logs_dir())),
+            .child(path_row(icons::FILE, t("配置", "Config"), paths::config_path()))
+            .child(path_row(
+                icons::ARCHIVE,
+                t("二进制", "Binaries"),
+                paths::bin_dir(),
+            ))
+            .child(path_row(icons::LAYERS, t("日志", "Logs"), paths::logs_dir())),
     )
 }
 
@@ -1359,84 +1053,65 @@ fn routing_card(live: Signal<Live>) -> impl IntoElement {
             view()
                 .w_full()
                 .h(px(CHART_HEIGHT))
-                .rounded_lg()
+                .rounded(move || widgets::rounded_control())
                 .overflow_hidden()
                 .bg(move || theme().muted)
-                .child(routing_plot(live)),
+                .child(dynamic(move || routing_plot(live))),
         )
         .child(dynamic(move || routing_legend(live.get())))
 }
 
-/// 去向图：60 格柱状面积，每格按「直连 / 代理 / 失败」的条数分段。
-fn routing_plot(live: Signal<Live>) -> impl IntoElement {
-    dynamic(move || {
-        let snapshot = live.get();
-        let trend = &snapshot.split.trend;
-        if trend.iter().all(|bucket| bucket.is_empty()) {
-            return view()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(
-                    text(t(
-                        "隧道启动后这里会画出每个连接的去向。",
-                        "Once the tunnel starts this shows where each connection went.",
-                    ))
-                    .text_xs()
-                    .text_color(move || theme().muted_foreground),
-                )
-                .into_element();
-        }
-        let peak = trend
-            .iter()
-            .map(|bucket| bucket.peak())
-            .max()
-            .unwrap_or(0)
-            .max(1) as f32;
-        view()
-            .size_full()
-            .flex_row()
-            .items_end()
-            .children(
-                trend
-                    .iter()
-                    .map(|bucket| routing_column(bucket, peak))
-                    .collect::<Vec<_>>(),
-            )
-            .into_element()
-    })
-}
-
-/// 一格里的一段柱子。
-fn routing_column(bucket: &TrendBucket, peak: f32) -> AnyElement {
-    let scaled = |count: u64| {
-        let height = count as f32 / peak * CHART_HEIGHT;
-        // 有一条就至少画 1dp，否则低速时段整张图看起来是空的。
-        let floor = if count > 0 { 1.0 } else { 0.0 };
-        px(height.max(floor))
-    };
-    view()
-        .flex_1()
-        .h_full()
-        .flex_col()
-        .justify_end()
+/// 去向图：最近 60 格，每格按「直连 / 代理 / 失败」的条数堆起来。
+fn routing_plot(live: Signal<Live>) -> AnyElement {
+    let snapshot = live.get();
+    let trend = &snapshot.split.trend;
+    if trend.iter().all(|bucket| bucket.is_empty()) {
+        return empty_chart(t(
+            "隧道启动后这里会画出每个连接的去向。",
+            "Once the tunnel starts this shows where each connection went.",
+        ))
+        .into_element();
+    }
+    let rows = Rows::from_columns(
+        trend.len(),
+        [
+            (
+                "direct".into(),
+                trend.iter().map(|bucket| bucket.direct as f64).collect(),
+            ),
+            (
+                "proxy".into(),
+                trend.iter().map(|bucket| bucket.proxy as f64).collect(),
+            ),
+            (
+                "failed".into(),
+                trend.iter().map(|bucket| bucket.failed as f64).collect(),
+            ),
+        ],
+    );
+    plot()
+        .data(rows)
+        .x_scale(band_scale(TREND_BUCKETS))
+        .interactive(false)
+        .accessibility_label(t("连接去向", "Where traffic goes"))
+        .size_full()
         .child(
-            view()
-                .w_full()
-                .h(scaled(bucket.failed))
-                .bg(danger_color()),
+            bar()
+                .value(RowAccessor::key("direct"))
+                .stack("count")
+                .fill_color(direct_color()),
         )
         .child(
-            view()
-                .w_full()
-                .h(scaled(bucket.proxy))
-                .bg(proxy_color()),
+            bar()
+                .value(RowAccessor::key("proxy"))
+                .stack("count")
+                .fill_color(proxy_color()),
         )
         .child(
-            view()
-                .w_full()
-                .h(scaled(bucket.direct))
-                .bg(direct_color()),
+            bar()
+                .value(RowAccessor::key("failed"))
+                .stack("count")
+                .fill_color(danger_color()),
         )
         .into_element()
 }
@@ -1622,9 +1297,13 @@ fn profile_body(ui: Ui, page: Signal<Page>) -> AnyElement {
                         .text_color(move || theme().secondary_foreground),
                 )
                 .child(view().flex_1())
-                .child(widgets::ghost_button(t("编辑", "Edit"), move || {
-                    page.set(Page::Profiles);
-                })),
+                .child(widgets::ghost_button_icon(
+                    icons::PENCIL,
+                    t("编辑", "Edit"),
+                    move || {
+                        page.set(Page::Profiles);
+                    },
+                )),
         );
     if let Some(switcher) = switcher {
         body = body.child(switcher);
@@ -1672,7 +1351,8 @@ fn log_preview_card(live: Signal<Live>, page: Signal<Page>) -> impl IntoElement 
             view(),
         ))
         .child(dynamic(move || log_preview_body(live)))
-        .child(action_row(vec![widgets::ghost_button(
+        .child(action_row(vec![widgets::ghost_button_icon(
+            icons::CHEVRON_RIGHT,
             t("查看全部", "See all"),
             move || page.set(Page::Program),
         )]))
@@ -1769,6 +1449,52 @@ fn window_card(ui: Ui) -> impl IntoElement {
             view(),
         ))
         .child(field(
+            t("明暗", "Appearance"),
+            Some(
+                t(
+                    "浅色、深色或跟随系统；改完立刻生效",
+                    "Light, dark or follow the system; applies at once",
+                )
+                .to_string(),
+            ),
+            dynamic(move || {
+                let current = ui.theme.get();
+                chips(ThemeSetting::ALL.into_iter().map(|item| {
+                    chip_icon(theme_icon(item), item.label(), current == item, move || {
+                        if ui.theme.get() == item {
+                            return;
+                        }
+                        ui.theme.set(item);
+                        palette::apply_appearance(item);
+                    })
+                }))
+                .into_element()
+            }),
+        ))
+        .child(field(
+            t("配色", "Palette"),
+            Some(
+                t(
+                    "默认是 nsh 的主题（shadcn 的中性色）；其余几套是给喜欢深色控制台的人留的",
+                    "The default is nsh's theme (shadcn's neutral); the others keep the darker console look",
+                )
+                .to_string(),
+            ),
+            dynamic(move || {
+                let current = ui.palette.get();
+                chips(Palette::ALL.into_iter().map(|item| {
+                    chip(item.label(), current == item, move || {
+                        if ui.palette.get() == item {
+                            return;
+                        }
+                        ui.palette.set(item);
+                        palette::apply(item);
+                    })
+                }))
+                .into_element()
+            }),
+        ))
+        .child(field(
             t("关闭按钮", "Close button"),
             Some(
                 t(
@@ -1826,6 +1552,15 @@ fn window_card(ui: Ui) -> impl IntoElement {
         ))
 }
 
+/// 明暗三态各自的图标：跟随系统用桌面、浅色用太阳、深色用月亮。
+fn theme_icon(setting: ThemeSetting) -> &'static str {
+    match setting {
+        ThemeSetting::Auto => icons::DESKTOP,
+        ThemeSetting::Light => icons::SUN,
+        ThemeSetting::Dark => icons::MOON,
+    }
+}
+
 /// 关于：程序叫什么、哪一版、跑在哪。
 fn about_card() -> impl IntoElement {
     card_shell()
@@ -1866,8 +1601,12 @@ fn about_card() -> impl IntoElement {
                 .flex_col()
                 .gap_2()
                 .pt_1()
-                .child(path_row_full(t("配置", "Config"), paths::config_path()))
-                .child(path_row_full(t("数据", "Data"), paths::app_dir())),
+                .child(path_row_full(
+                    icons::FILE,
+                    t("配置", "Config"),
+                    paths::config_path(),
+                ))
+                .child(path_row_full(icons::DATABASE, t("数据", "Data"), paths::app_dir())),
         )
 }
 
@@ -1876,14 +1615,8 @@ fn about_card() -> impl IntoElement {
 /// 这一页的存在意义就是让「还没装 tun2proxy」的人能自己把事办完：启动失败时
 /// 仪表盘的提示条会说「点下载并安装」，然后用户得能在这一页找到那个按钮。
 fn core_card(live: Signal<Live>) -> impl IntoElement {
-    view()
-        .flex_col()
+    widgets::card_shell()
         .gap_3()
-        .rounded_xl()
-        .p_4()
-        .bg(move || theme().card)
-        .border_1()
-        .border_color(move || theme().border)
         .child(
             view()
                 .flex_row()
@@ -1910,8 +1643,12 @@ fn core_card(live: Signal<Live>) -> impl IntoElement {
                 .flex_col()
                 .gap_2()
                 .pt_1()
-                .child(path_row_full(t("二进制", "Binaries"), paths::bin_dir()))
-                .child(path_row_full(t("日志", "Logs"), paths::logs_dir())),
+                .child(path_row_full(
+                    icons::ARCHIVE,
+                    t("二进制", "Binaries"),
+                    paths::bin_dir(),
+                ))
+                .child(path_row_full(icons::LAYERS, t("日志", "Logs"), paths::logs_dir())),
         )
 }
 
@@ -2019,14 +1756,18 @@ fn core_actions(snapshot: Live) -> AnyElement {
                 view().into_element()
             }
         }))
-        .child(ghost_button_maybe(
+        .child(ghost_button_maybe_icon(
+            icons::RELOAD,
             t("检查更新", "Check for updates"),
             !busy,
             || state::check_update(),
         ))
-        .child(primary_button_maybe(install_label, can_install, || {
-            state::install_update()
-        }))
+        .child(primary_button_maybe_icon(
+            icons::ARCHIVE,
+            install_label,
+            can_install,
+            || state::install_update(),
+        ))
         .into_element()
 }
 
@@ -2069,15 +1810,9 @@ fn core_progress(snapshot: Live) -> AnyElement {
 /// 日志卡：标题 + 行数 + 清空，下面是虚拟列表。
 fn log_card(live: Signal<Live>, log_view: LogView) -> impl IntoElement {
     let filter = log_view.filter;
-    view()
+    widgets::card_shell()
         .h(px(360.0))
-        .flex_col()
         .gap_3()
-        .rounded_xl()
-        .p_4()
-        .bg(move || theme().card)
-        .border_1()
-        .border_color(move || theme().border)
         .child(
             view()
                 .flex_row()
@@ -2117,7 +1852,11 @@ fn log_card(live: Signal<Live>, log_view: LogView) -> impl IntoElement {
                 )
                 .child(view().flex_1())
                 .child(copy_button(live, log_view))
-                .child(ghost_button(t("清空", "Clear"), || state::clear_logs())),
+                .child(widgets::ghost_button_icon(
+                    icons::TRASH,
+                    t("清空", "Clear"),
+                    || state::clear_logs(),
+                )),
         )
         .child(log_pane(live, log_view))
         // 工具条放底部：过滤和「跟随」都是「看日志时才会动」的东西，压在标题
@@ -2130,7 +1869,8 @@ fn log_card(live: Signal<Live>, log_view: LogView) -> impl IntoElement {
                 .child(filter_segments(log_view))
                 .child(view().flex_1())
                 .child(follow_toggle(log_view))
-                .child(ghost_button_with(
+                .child(ghost_button_with_icon(
+                    icons::CHEVRON_RIGHT,
                     t("跳到最新", "Jump to latest"),
                     log_view.listing,
                     move |listing| listing.scroll_to_end(false),
@@ -2145,49 +1885,28 @@ fn log_card(live: Signal<Live>, log_view: LogView) -> impl IntoElement {
 /// 意图）。
 fn follow_toggle(log_view: LogView) -> impl IntoElement {
     let follow = log_view.follow;
+    // 值不是只有这里在改：滚到底 / 往上翻都会写它（见 `log_pane` 的
+    // `on_scroll`），所以开关必须跟着信号重建，不能在构建时取一次。
     dynamic(move || {
-        let on = follow.get();
         view()
-            .h(px(26.0))
-            .px_3()
-            .rounded_full()
+            .flex_row()
             .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .transition_colors()
-            .duration(140.0)
-            .ease_out()
-            .when(!on, |this| this.hover(|state| state.bg(theme().accent)))
-            .bg(move || {
-                if follow.get() {
-                    theme().primary
-                } else {
-                    theme().muted
-                }
-            })
-            .on_press(move || {
+            .gap_2()
+            .child(
+                text(t("跟随最新", "Follow"))
+                    .text_sm()
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(toggle(follow.get(), move || {
                 let next = !follow.get();
                 follow.set(next);
                 if next {
                     // 打开就立刻回到底部：用户点它的意思就是「带我去看最新的」。
                     log_view.listing.scroll_to_end(false);
                 }
-            })
-            .child(
-                text(t("跟随最新", "Follow"))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if follow.get() {
-                            theme().primary_foreground
-                        } else {
-                            theme().muted_foreground
-                        }
-                    }),
-            )
+            }))
     })
 }
-
 /// 每来一行新日志就把列表滚到底（「跟随」关着时不动）。
 ///
 /// 触发器是 `log_total` 而不是 `logs.len()`：后者涨到上限就不再变（见
@@ -2208,69 +1927,27 @@ fn follow_logs(live: Signal<Live>, log_view: LogView) {
     });
 }
 
-/// 日志过滤的三段控件。
+/// 日志过滤的分段控件：shadcn 的 `Tabs`（`bg-muted` 的底、选中那块
+/// `bg-background`）。行为和键盘操作由 nsh 的 `ToggleGroup` / `Toggle` 负责。
 fn filter_segments(log_view: LogView) -> impl IntoElement {
-    view()
-        .h(px(24.0))
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .rounded_full()
-        .bg(move || theme().muted)
-        .children(LogFilter::ALL.iter().map(|choice| {
-            let choice = *choice;
-            filter_segment(choice, log_view)
-        }))
-}
-
-/// 过滤控件里的一格。
-fn filter_segment(choice: LogFilter, log_view: LogView) -> impl IntoElement {
     let filter = log_view.filter;
     dynamic(move || {
-        let chosen = filter.get() == choice;
-        view()
-            .h(px(18.0))
-            .px_2()
-            .rounded_full()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .when(!chosen, |this| this.hover(|state| state.bg(theme().accent)))
-            .transition_colors()
-            .duration(140.0)
-            .ease_out()
-            .bg(move || {
-                if filter.get() == choice {
-                    theme().primary
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .on_press(move || {
-                filter.set(choice);
-                // 换档后行数变了，上一次的「已复制 N 行」不再对得上。
-                log_view.copied.set(None);
-            })
-            .child(
-                text(choice.label())
-                    .text_xs()
-                    .font_weight(if chosen {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
+        let chosen = filter.get();
+        chips(
+            LogFilter::ALL
+                .iter()
+                .map(|choice| {
+                    let choice = *choice;
+                    chip(choice.label(), chosen == choice, move || {
+                        filter.set(choice);
+                        // 换档后行数变了，上一次的「已复制 N 行」不再对得上。
+                        log_view.copied.set(None);
                     })
-                    .text_color(move || {
-                        if filter.get() == choice {
-                            theme().primary_foreground
-                        } else {
-                            theme().muted_foreground
-                        }
-                    }),
-            )
+                })
+                .collect::<Vec<_>>(),
+        )
     })
 }
-
 /// 把当前这一档的日志整段放进剪贴板（报问题时粘得出去）。
 fn copy_logs(live: Signal<Live>, log_view: LogView) {
     let chosen = log_view.filter.get();
@@ -2301,53 +1978,22 @@ fn copy_logs(live: Signal<Live>, log_view: LogView) {
 
 /// 复制按钮：点完在按钮上回一句「已复制 N 行」，再点还是复制，换档时复位。
 fn copy_button(live: Signal<Live>, log_view: LogView) -> impl IntoElement {
-    dynamic(move || {
-        let copied = log_view.copied.get();
-        let label = match copied {
+    let copied = log_view.copied;
+    widgets::ghost_button_label_icon(
+        icons::COPY,
+        move || match copied.get() {
             Some(count) => tr_format!("已复制 {} 行", "Copied {}", count),
             None => t("复制", "Copy").to_string(),
-        };
-        view()
-            .h(px(26.0))
-            .px_3()
-            .rounded_full()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .transition_colors()
-            .duration(140.0)
-            .ease_out()
-            .hover(|this| this.bg(theme().accent))
-            .active(|this| this.scale(0.96))
-            .border_1()
-            .border_color(move || {
-                if copied.is_some() {
-                    theme().primary
-                } else {
-                    theme().border
-                }
-            })
-            .on_press(move || copy_logs(live, log_view))
-            .child(
-                text(label)
-                    .text_xs()
-                    .text_color(move || {
-                        if copied.is_some() {
-                            theme().primary
-                        } else {
-                            theme().muted_foreground
-                        }
-                    }),
-            )
-    })
+        },
+        move || copy_logs(live, log_view),
+    )
 }
-
 /// 日志正文：虚拟列表，只在视野里那几十行存在。
 fn log_pane(live: Signal<Live>, log_view: LogView) -> impl IntoElement {
     let filter = log_view.filter;
     view()
         .flex_1()
-        .rounded_lg()
+        .rounded(move || widgets::rounded_control())
         .overflow_hidden()
         .bg(move || theme().background)
         .child(
@@ -2501,15 +2147,9 @@ fn busy_mask(live: Signal<Live>) -> impl IntoElement {
             // 半透明深色：看得到后面的界面，但读不出细节，焦点落在中间那张卡上。
             .bg(rgba(0x04060E_C8))
             .child(
-                view()
-                    .flex_col()
+                widgets::card_shell()
                     .items_center()
                     .gap_4()
-                    .p_6()
-                    .rounded_xl()
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
                     .child(spinner())
                     .child(
                         text(live.get().busy_label())
@@ -2545,162 +2185,16 @@ fn spinner() -> impl IntoElement {
 }
 
 /// 一张信息卡：标题、说明，加一块调用方拼好的内容。
-fn card(title: &'static str, hint: &'static str, rows: impl IntoElement) -> impl IntoElement {
-    view()
-        .flex_1()
-        .flex_col()
-        .gap_2()
-        .p_4()
-        .rounded_xl()
-        .bg(move || theme().card)
-        .border_1()
-        .border_color(move || theme().border)
-        .child(
-            text(title)
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().card_foreground),
-        )
-        .child(
-            text(hint)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(rows)
-}
-
-/// 次要按钮：只有描边，没有底色。
-fn ghost_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-    view()
-        .h(px(26.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .transition_colors()
-        .duration(140.0)
-        .ease_out()
-        .hover(|this| this.bg(theme().accent))
-        .active(|this| this.scale(0.96))
-        .border_1()
-        .border_color(move || theme().border)
-        .on_press(on_press)
-        .child(
-            text(label)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        )
-}
-
-/// 次要按钮，点击交给调用方处理（这里要的是「点一下让某个元素滚到底」）。
-fn ghost_button_with(
-    label: &'static str,
-    target: ElementRef,
-    on_press: impl Fn(ElementRef) + 'static,
-) -> impl IntoElement {
-    view()
-        .h(px(26.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .transition_colors()
-        .duration(140.0)
-        .ease_out()
-        .hover(|this| this.bg(theme().accent))
-        .active(|this| this.scale(0.96))
-        .border_1()
-        .border_color(move || theme().border)
-        .on_press(move || on_press(target))
-        .child(
-            text(label)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        )
-}
-
-/// 次要按钮的可禁用版本：不接点击、颜色变灰、不给悬停反馈。
 ///
-/// 「灰着但还能点」是最容易让人点半天没反应的做法，所以禁用时连 `on_press`
-/// 都不挂——点了什么也不会发生。
-fn ghost_button_maybe(
-    label: &'static str,
-    enabled: bool,
-    on_press: impl Fn() + 'static + Clone,
-) -> impl IntoElement {
-    let mut button = view()
-        .h(px(26.0))
-        .px_3()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(move || theme().border)
-        .child(
-            text(label)
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-        );
-    if enabled {
-        let handler = on_press.clone();
-        button = button
-            .cursor_pointer()
-            .transition_colors()
-            .duration(140.0)
-            .ease_out()
-            .hover(|this| this.bg(theme().accent))
-            .active(|this| this.scale(0.96))
-            .on_press(move || handler());
-    }
-    button
-}
-
-/// 主按钮的可禁用版本：实色底，禁用时变灰并且不接点击。
-fn primary_button_maybe(
-    label: &'static str,
-    enabled: bool,
-    on_press: impl Fn() + 'static + Clone,
-) -> impl IntoElement {
-    let mut button = view()
-        .h(px(30.0))
-        .px_4()
-        .rounded_full()
-        .items_center()
-        .justify_center()
-        .bg(move || {
-            if enabled {
-                theme().primary
-            } else {
-                theme().muted
-            }
-        })
-        .child(
-            text(label)
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || {
-                    if enabled {
-                        theme().primary_foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
-        );
-    if enabled {
-        let handler = on_press.clone();
-        button = button
-            .cursor_pointer()
-            .transition_colors()
-            .transition_transform()
-            .duration(140.0)
-            .ease_out()
-            .hover(|this| this.scale(1.03))
-            .active(|this| this.scale(0.96))
-            .on_press(move || handler());
-    }
-    button
+/// 用和别处同一套卡片外壳（[`card_shell`] + [`card_head`]）：之前这张卡自己
+/// 又写了一遍底色 / 描边 / 圆角 / 内边距，和 `card_shell` 差了两档，摆在仪表盘
+/// 那一排里边缘对不齐。
+fn card(title: &'static str, hint: &'static str, rows: impl IntoElement) -> impl IntoElement {
+    card_shell()
+        .flex_1()
+        .gap_3()
+        .child(card_head(title, Some(hint.to_string()), view()))
+        .child(rows)
 }
 
 /// 规则行：颜色点 + 谁 + 走向。
@@ -2728,24 +2222,29 @@ fn rule_row(who: &'static str, target: &'static str, accent: AdaptiveColor) -> i
 ///
 /// 原先名字在上、路径在下，三份路径就是六行，默认窗口里放不下；路径尾巴才是
 /// 有用的部分（`config.json` / `bin` / `logs`），挤在一行里反而更好认。
-fn path_row(label: &'static str, path: std::path::PathBuf) -> impl IntoElement {
-    path_line(label, short_path(&path))
+fn path_row(markup: &'static str, label: &'static str, path: std::path::PathBuf) -> impl IntoElement {
+    path_line(markup, label, short_path(&path))
 }
 
 /// 和 [`path_row`] 一样，但要完整路径。
 ///
 /// 程序页的用途不同：用户会照着这几行去文件管理器里找 tun2proxy.exe 和今天的
 /// 日志，`…\bin` 这种缩写在那里等于没说。
-fn path_row_full(label: &'static str, path: std::path::PathBuf) -> impl IntoElement {
-    path_line(label, path.display().to_string())
+fn path_row_full(
+    markup: &'static str,
+    label: &'static str,
+    path: std::path::PathBuf,
+) -> impl IntoElement {
+    path_line(markup, label, path.display().to_string())
 }
 
-/// 路径行的实际排版：名字靠左、路径贴右、过长截断。
-fn path_line(label: &'static str, value: String) -> impl IntoElement {
+/// 路径行的实际排版：图标 + 名字靠左、路径贴右、过长截断。
+fn path_line(markup: &'static str, label: &'static str, value: String) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
         .gap_2()
+        .child(icons::icon(markup, 14.0, move || theme().muted_foreground))
         .child(
             text(label)
                 .text_xs()

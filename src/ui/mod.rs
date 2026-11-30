@@ -6,11 +6,14 @@
 //!
 //! | 文件 | 内容 |
 //! |------|------|
-//! | [`page`] | 导航页枚举 [`page::Page`]：名字、副标题、顺序 |
+//! | [`page`] | 导航页枚举 [`page::Page`]：名字、副标题、顺序、图标 |
 //! | [`state`] | 界面层要用的内核句柄：配置、引擎 |
 //! | [`palette`] | 配色方案：`themes/*.json` → 设计 token，可运行中切换 |
+//! | [`icons`] | 内联的 Radix 图标（[`icons::icon`]） |
+//! | [`widgets`] | 按 nsh 默认画的控件：按钮、字段、开关、卡片 |
 //! | [`shell`] | 整窗骨架：侧边栏 + 内容区 |
 
+pub mod icons;
 pub mod live;
 pub mod network;
 pub mod page;

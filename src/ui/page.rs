@@ -4,6 +4,7 @@
 //! 从「界面状态文件」里拆了出来：它是纯数据，任何界面框架下都长这样。
 
 use crate::core::i18n::t;
+use crate::ui::icons;
 
 /// 右侧内容区的五页。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,17 @@ impl Page {
             Page::Split => t("分流规则", "Split routing"),
             Page::Network => t("网络与绕过", "Network"),
             Page::Program => t("程序与日志", "Program"),
+        }
+    }
+
+    /// 侧边栏里这一页的图标（SVG 源码，交给 [`icons::icon`] 画）。
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Dashboard => icons::DASHBOARD,
+            Page::Profiles => icons::GEAR,
+            Page::Split => icons::MIXER,
+            Page::Network => icons::SEWING_PIN,
+            Page::Program => icons::CLOCK,
         }
     }
 
