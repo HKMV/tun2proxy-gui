@@ -141,15 +141,18 @@ release profile 是按**体积**调的，不是按编译时间（见 `Cargo.toml
 
 体积还有一大半取决于 nsh 的默认特性。nsh 的 `nsh-base` / `nsh-platform-windows` 默认会把编辑器、语法高亮、终端、数学公式、JS 引擎、webview、音频和 **wgpu** 全拉进来，这个界面一个都不用，所以两个依赖都关掉了默认特性（见 `Cargo.toml` 里那段注释）：**exe 从 19.3 MB 降到 7.1 MB**。关掉 wgpu 之后的绘制走平台层自带的 Direct2D，观感一样，仪表盘每秒重绘的 CPU 占用还更低（实测 10 秒空闲：CPU 绘制 6.1% / wgpu 9.7% 单核）。
 
-之后又按需开了两个空特性与一个绘制依赖，体积分档如下（release，逐次实测）：
+之后又按需开了两个空特性，并给图标换了一条渲染路径，体积分档如下（release，逐次实测）：
 
 | 版本 | exe |
 |------|-----|
 | 关掉默认特性（上一档） | 7,745,024 B（7.39 MiB） |
 | + `nsh-base/plot`（两张图改用组件）+ 图标模块 | 8,056,320 B（7.68 MiB） |
 | + `nsh-platform-windows/svg`（图标由 resvg 光栅化） | 10,264,576 B（9.79 MiB） |
+| − `svg`，图标改构建期预渲染 PNG | 8,072,192 B（7.70 MiB） |
 
-图标是界面里唯一需要 SVG 渲染的地方：`assets/icons/*.svg`（Radix Icons，MIT）用 `include_str!` 编进 exe，运行时由 `nsh-core/svg`（resvg）光栅化，`currentColor` 跟着主题前景色走。resvg 一家占了 +2.11 MiB——不想付这份代价，可以把图标改成构建期预渲染的 PNG（构建依赖用 resvg，exe 只嵌 PNG），代价是图标颜色不能再跟随主题。
+图标是界面上唯一会用上 SVG 渲染的地方，而那套渲染器（usvg + tiny-skia + harfrust + fontdb）在 exe 里独占 2.11 MiB，界面却只画 Radix 那套 15×15 的描边图标。现在 `assets/icons/*.svg`（Radix Icons，MIT）在**构建期**用 `resvg` 渲染成 32×32 的 PNG（`assets/icons/png/`，`tools/render-icons.ps1` 一条命令重渲染），再由 `build.rs` 编成 `data:` URI 嵌进 exe，运行时只剩一次 WIC 解码（平台层本来就有）。于是 `nsh-platform-windows` 的 `svg` 特性关掉，`cargo tree -i resvg` / `-i usvg` / `-i fontdb` / `-i tiny-skia` 全部查无此包，10,302,976 → 8,072,192 B（−2.13 MiB）。
+
+颜色没有因此丢掉：PNG 只是「描边形状的 alpha 掩膜」，具体颜色由 `tint_color()` 在运行时给——Direct2D 那边是一个 ColorMatrix，按输入的 alpha 涂上目标色。换配色、切深浅仍然只需要改 `themes/*.json`，不用重渲染图标。
 
 依赖说明：
 

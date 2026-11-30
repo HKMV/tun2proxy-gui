@@ -139,15 +139,18 @@ The release profile is tuned for **size**, not build time (see `[profile.release
 
 Most of what is left depends on nsh's default features. `nsh-base` / `nsh-platform-windows` default to pulling in the editor, syntax highlighting, the terminal, math typesetting, the JS engine, webview, audio and **wgpu**, none of which this UI needs, so both dependencies drop their default features (see the comment in `Cargo.toml`): **the exe went from 19.3 MB to 7.1 MB**. Without wgpu the platform draws through Direct2D; the look is the same and the per-second dashboard repaint costs less CPU (measured over 10 idle seconds: 6.1% vs 9.7% of one core).
 
-Two opt-in features and one drawing dependency came back afterwards; each step is measured on a release build:
+Two opt-in features came back afterwards, and the icons moved to another rendering path; each step is measured on a release build:
 
 | Step | exe |
 |------|-----|
 | default features off (previous step) | 7,745,024 B (7.39 MiB) |
 | + `nsh-base/plot` (the two charts use the component) + the icon module | 8,056,320 B (7.68 MiB) |
 | + `nsh-platform-windows/svg` (icons rasterised by resvg) | 10,264,576 B (9.79 MiB) |
+| − `svg`, icons pre-rendered to PNG at build time | 8,072,192 B (7.70 MiB) |
 
-Icons are the only thing in the UI that needs SVG rendering: `assets/icons/*.svg` (Radix Icons, MIT) are embedded with `include_str!` and rasterised at runtime by `nsh-core/svg` (resvg), with `currentColor` following the theme's foreground. resvg alone costs +2.11 MiB; if that is too much, the icons can be pre-rendered to PNG at build time (resvg as a build dependency, only PNGs embedded) at the price of no longer following the theme colour.
+Icons are the only thing in the UI that would need SVG rendering, and that renderer (usvg + tiny-skia + harfrust + fontdb) costs 2.11 MiB in the exe while the UI only draws Radix's 15×15 outline icons. `assets/icons/*.svg` (Radix Icons, MIT) are now rasterised to 32×32 PNGs **at build time** (`assets/icons/png/`, regenerate with `tools/render-icons.ps1`), and `build.rs` embeds them as `data:` URIs, so the runtime only pays for the WIC decode the platform already has. The `svg` feature is gone — `cargo tree -i resvg` / `-i usvg` / `-i fontdb` / `-i tiny-skia` all come up empty — and the exe went from 10,302,976 to 8,072,192 B (−2.13 MiB).
+
+The colour is not baked in: each PNG is only the alpha mask of the glyph, and the colour comes from `tint_color()` at runtime — a Direct2D ColorMatrix that paints the target colour through that alpha. Switching palettes or light/dark still only touches `themes/*.json`; the icons never need re-rendering.
 
 Dependencies:
 

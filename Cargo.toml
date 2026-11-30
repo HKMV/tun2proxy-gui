@@ -74,9 +74,10 @@ libc = "0.2"
 # 与 XAudio2 —— 一个 Rust 原生界面全用不上。实测 exe 从 19.3 MB 降到 7.1 MB，
 # 绘制改走平台层自带的 Direct2D；要用到这些能力时再按需打开对应特性。
 #
-# 这里开 `svg`（= `nsh-core/svg`）：界面的图标是内联的 Radix SVG，要由 nsh 的
-# SVG 渲染器光栅化。它只在 nsh 内部换掉一个解码器，不拉整套绘制后端。
-nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["svg"] }
+# 这里也不开 `svg`：界面的图标已经在构建期渲染成 PNG（`assets/icons/png`），
+# 运行时只走平台层本来就有的 WIC 解码。SVG 那套渲染器（usvg + tiny-skia +
+# harfrust + fontdb）实测在 exe 里占 2.11 MiB，关掉之后图标照样画。
+nsh-platform-windows = { version = "0.7.2", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
