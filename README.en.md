@@ -64,19 +64,21 @@ src/
 │  ├─ icon.rs      Multi-size bitmaps of the app icon (one copy for window and tray)
 │  ├─ i18n.rs      Chinese/English strings and the language setting
 │  └─ platform.rs  Process-level init (Windows DPI awareness)
-└─ ui/             Presentation layer (GPUI + gpuikit)
-   ├─ state.rs     App state, message enum, numeric input drafts
-   ├─ view.rs      Root view: sidebar + content area
-   ├─ theme.rs     Installs the gpuikit theme (swappable) and font-size constants
-   ├─ sidebar.rs   Sidebar (title, service state, navigation, theme, language, start/stop)
-   ├─ pages.rs     Content area: thin top bar + the grouped composition of each page
-   ├─ cards.rs     Groups and rows for each page
-   ├─ widgets.rs   Reusable text styles and widgets (hero card, group, setting row, pill)
-   ├─ chart.rs     Line charts (gpui canvas): live traffic, routing, split trend
-   └─ update.rs    Message handling (the only place that mutates state)
+└─ ui/             Presentation layer (nsh: native widgets + engine; the look is themed by this repo's tokens)
+   ├─ shell.rs     Whole window: sidebar, content area, dashboard, Program & logs page
+   ├─ page.rs      The five pages' names, icons and subtitles
+   ├─ profile.rs   "Profiles" page: list and editing
+   ├─ split.rs     "Split routing" page: switches, lists, custom rules, direct egress
+   ├─ network.rs   "Network" page: adapter settings, UDP forwarding, bypass addresses
+   ├─ state.rs     App state and every action (the only place that edits config or touches the engine)
+   ├─ live.rs      Per-second live snapshot (state, rates, traffic history, log, split counters)
+   ├─ palette.rs   Colours: `themes/*.json` → nsh design tokens, light/dark swappable at runtime
+   ├─ icons.rs     Icons (pre-rendered to PNG at build time, tinted at runtime via an alpha mask)
+   └─ widgets.rs   Shared small pieces (card, field, button, switch, hint)
 assets/
 ├─ icon.ico       App icon (multi-size, embedded into the exe resource section)
 ├─ icon.png       Icon source image (512×512, with alpha)
+├─ icons/         UI icons: `*.svg` are sources, `png/` holds the build-time render
 └─ screenshots/   UI screenshots used by the READMEs (Chinese and English)
 tools/
 ├─ notes-reflow.py Merges hard-wrapped release notes into one line per paragraph (`--check` before tagging)
@@ -86,44 +88,31 @@ build.rs          Compiles app.rc (icon + version info) into the Windows exe
 
 ### App icon
 
-The exe resource section is the only source: `app.rc` + `build.rs` (`embed-resource`) compile `assets/icon.ico` into the exe, and Explorer, the taskbar and the window title bar all read it from there. GPUI does no runtime icon loading, so the old "write the ico into the data directory" path is gone.
+The exe resource section is the only source: `app.rc` + `build.rs` (`embed-resource`) compile `assets/icon.ico` into the exe, and Explorer, the taskbar and the window title bar all read it from there. The UI framework does no runtime icon loading, so the old "write the ico into the data directory" path is gone.
 
 The icon is a multi-size ico (16/24/32/48/64/128/256); the system picks the size it needs, so the small taskbar icon never turns to mush. To change the icon, replace `assets/icon.ico` and run `cargo build` again.
 
 ### UI structure
 
-```
-┌──────────────┬──────────────────────────────────────┐
-│ Tun2Proxy    │ Dashboard          Service state, …  │ ← thin top bar (~45dp)
-│ tun2proxy …  │──────────────────────────────────────│ ← 1dp hairline
-│              │  ╭──────────────────────────────────╮│
-│ ▸ Dashboard  │  │ Live traffic / routing (2 min)   ││
-│ ▸ Profiles   │  ╰──────────────────────────────────╯│
-│ ▸ Split      │  Current profile                     │ ← group title (outside the card)
-│ ▸ Network    │  ╭──────────────────────────────────╮│
-│ ▸ Program    │  │ [▤] Profile         [ Default ⌄] ││ ← row
-│              │  │     The tunnel starts with…      ││
-│              │  ├──────────────────────────────────┤│ ← hairline inset on both sides
-│              │  │ [⚙] Upstream  socks5://…   [✎]   ││
-│              │  ╰──────────────────────────────────╯│
-│ ● Service    │                                      │
-│ [  Start  ]  │  Scrollable list of groups           │
-└──────────────┴──────────────────────────────────────┘
-```
+The window has two parts: a permanent sidebar on the left and a scrolling card flow on the right, with the frame and title bar drawn by the system.
 
-Three visual layers: the sidebar uses `surface`, the content area `bg`, and cards `surface` with a 1dp outline and 8dp radius. All three come from gpuikit's semantic theme colours, so swapping the theme (see "Theme" below) repaints the whole window — there is no hard-coded hex anywhere.
+Top to bottom, the **sidebar** has a brand row (`Tun2Proxy GUI` + version + collapse button), the core version (`tun2proxy 0.8.7`, or "not installed"), five navigation items, a hairline, a state row (dot + text + an always-present start/stop icon button) and two side-by-side cells (appearance / language). Collapsed it shrinks to a single 40dp column of icons with nothing removed.
 
-Setting rows: **the group title sits outside the card** (small bold text) and the card holds one setting per row — icon on the left, "title + grey description" in the middle, control or value on the right, with a hairline inset 12dp on both sides between rows. Grouping related settings into one card is far denser than one card per setting, and removes the wall of boxes.
+The **content area** is a page title (with live state and core version on its right), the notice bar, and the card flow below it.
 
-The top bar is a single line (page name, one explanatory sentence on the right, hairline at the bottom) instead of taking two rows. The dashboard hero card (state pill + large title + primary action) is the first item in the content flow. Only the group list scrolls; the top bar stays visible.
+Three visual layers: the sidebar uses `sidebar`, the content area `background`, and cards `card` with a 1dp outline and the `--radius` corner. All three are theme tokens, so swapping palette or light/dark repaints the whole window — there is no hard-coded hex anywhere (see "Theme" below).
 
-On the profile list page the top-right corner holds four actions (check all / new / duplicate / save to disk): pinned to the top bar they never scroll away with a long list. On the profile detail page (Profiles → pencil), the right side of the top bar becomes a primary "Save to disk" button: when a form is long enough to scroll, Save must not scroll out of view. The back button sits left of the title and returns to the profile list.
+Card layout: every card has a header (title + one explanatory sentence + an optional card-level action) and a body of one setting per row — "title + grey description" on the left, control or value on the right, with an inset hairline between rows. Grouping related settings into one card is far denser than one card per setting, and removes the wall of boxes.
 
-Action results all go through one **notice bar** just under the top bar (green for success, red for failure, amber when a start was blocked, dismissed with the ✕ on its right), so saving a profile, copying the log or a refused start gives feedback on every page — not only on the dashboard hero card. A success notice clears itself after four seconds; an error stays until it is read.
+The page title lives outside the scroll area; only the card flow scrolls, so the title stays visible.
 
-The log pane grows a thin scrollbar on its right when the content overflows (none is drawn otherwise), and its two corner icons copy the whole log and clear it. Log timestamps are local wall-clock time.
+On the profile list page the three actions (check all / duplicate / new) sit at the bottom of the list, and each row has check / edit / delete on its right — delete asks for confirmation first. In edit mode the top switches to cancel / save: the fields edit a draft and nothing is written until you save.
 
-Each of the five pages owns one group of settings (Dashboard / Profiles / Split routing / Network / Program), and switching pages never loses anything you typed (all state lives in `App`). The old "Advanced options" page is gone: log level moved to "Program", UDP forwarding (UDPGW) to "Network" — a page with three switches only adds a click.
+Results come in two places: **in-page** hints for saving a profile or a validation failure, and the notice bar at the top of the content area for cross-page news (a start that was blocked, missing administrator rights, a dropped tunnel, a full session table — dismissed with the ✕ on its right). The notice bar belongs to the content area rather than to one page, so the feedback is visible wherever you are.
+
+The log pane grows a thin scrollbar on its right when the content overflows (none is drawn otherwise), and its header holds "copy all" and "clear". Log timestamps are local wall-clock time — including the child process's lines, whose UTC stamps are rewritten. The "log filter" on the Program page has three steps (everything / hide tun2proxy output / split verdicts only), which is how you can still see verdicts while the child process floods the pane with connections.
+
+Each of the five pages owns one group of settings (Dashboard / Profiles / Split routing / Network / Program), and switching pages never loses anything you typed (all state lives in `ui::state`). The old "Advanced options" page is gone: log level moved to "Program", UDP forwarding (UDPGW) to "Network" — a page with three switches only adds a click.
 
 The core notifies the UI exclusively through a repaint callback (`Engine::set_rebuild_hook`), so `src/core` can be reused as-is if the UI is ever ported to another framework.
 
@@ -154,9 +143,7 @@ The colour is not baked in: each PNG is only the alpha mask of the glyph, and th
 
 Dependencies:
 
-- Windows: nothing extra.
-- Linux: GPUI renders through Vulkan on Wayland / X11, so you need the matching development libraries and `pkg-config`; see gpui's own Linux notes for package names.
-- macOS: the Xcode command line tools.
+- Windows only, and nothing extra: the platform layer is `nsh-platform-windows` (Win32 windows + Direct2D drawing). Linux and macOS have no platform implementation yet.
 
 ### Releasing
 
@@ -273,33 +260,36 @@ Settings offers "Follow system / 中文 / English"; the choice applies immediate
 
 ## Theme
 
-Colours, radii and control heights all come from gpuikit's `Themeable` semantic colours and `ControlScale`; this app does no colouring of its own. Light/dark is decided in three places, highest priority first:
+Two separate things: the **palette** (the colour of every semantic slot) and the **appearance** (light / dark). Every palette ships both a light and a dark set of tokens, so combinations like "Cyber + light" work too.
 
-1. **The `TUN2PROXY_GUI_THEME` environment variable** (for debugging and screenshots — it pins light/dark regardless of everything else; when it is set, the sidebar "Theme" cell greys out and says so, since clicking changes nothing);
-2. **Settings → "Program" → "Appearance" → "Theme"** (System / Light / Dark, applied immediately and saved), or **the "Theme" cell at the bottom of the sidebar** (clicking cycles Light → Dark → System; from System it jumps to the opposite of what you see now, so a click always changes something, and the dropdown follows);
-3. **System** reads Windows' `AppsUseLightTheme` registry value.
+Colours live in `themes/*.json`; there is not a single hex in the code:
 
-The bottom of the sidebar is **one cell per setting, side by side**: **Theme** on the left, **Language** on the right, each cell holding only an icon plus the current value (the name lives in the tooltip), with the value at 12dp — side by side leaves 78dp per cell and 58dp for text, where the Chinese label 「跟随系统」is already 56dp at 14dp, so any font fallback would ellipsize it.
+| File | Palette | Look |
+|---|---|---|
+| `default.json` | nsh default | shadcn neutrals: light background, dark text, blue direct and purple proxy |
+| `cyber.json` | Cyber | deep space blue with cyan direct / purple proxy |
+| `matrix.json` | Matrix | near-black with phosphor green |
+| `ember.json` | Ember | charcoal with orange-red |
+| `aurora.json` | Aurora | deep purple with violet-pink |
 
-Each cell centres "icon + value", draws no divider (only a 4dp gap), and keeps its own hover background, so only the cell under the pointer lights up.
+All five are `include_str!`-ed into the exe (`ui::palette::source`), so releases need no `themes/` directory; changing a colour means editing JSON and rebuilding. A broken JSON never stops the app from starting: it logs a line and falls back to the nsh default theme.
+
+Appearance is decided in three places, highest priority first:
+
+1. **The `TUN2PROXY_GUI_THEME` environment variable** (for screenshots and debugging — it pins light/dark): a name containing `light` (or exactly `latte`) means light, any other non-empty name means dark. It only decides where **startup** lands; the UI still switches freely afterwards;
+2. **"Program" → "Window & appearance" → "Appearance"** (System / Light / Dark, applied immediately and saved), or **the appearance cell at the bottom of the sidebar** (clicking cycles System → Light → Dark, and the two-character label follows; the full name lives in the tooltip);
+3. **System** is handed to nsh, which reads the OS preference (`set_color_scheme(Appearance::System)`).
+
+The palette takes the same route: the five swatches under **"Window & appearance" → "Palette"** (each swatch paints its own palette's accent so the five are tellable apart), or the `TUN2PROXY_GUI_PALETTE` environment variable.
 
 ```powershell
-set TUN2PROXY_GUI_THEME=light    # Catppuccin Latte (light)
-set TUN2PROXY_GUI_THEME=frappe   # Catppuccin Frappe
-set TUN2PROXY_GUI_THEME=gruvbox  # gpuikit's signature Gruvbox Dark
+set TUN2PROXY_GUI_PALETTE=cyber   # default / cyber / matrix / ember / aurora
+set TUN2PROXY_GUI_THEME=dark      # any non-empty name without "light" → dark
 ```
 
-An unknown name falls back to the default instead of failing (a typo in an environment variable should not stop the app from starting). The Windows title bar's light/dark mode follows the theme too (`core::platform::set_dark_titlebar`), including when the theme changes at runtime — otherwise a dark UI on a light-themed system keeps a white strip on top.
+The title bar and window frame use nsh's default looks and are drawn by the system — the app does not tint them.
 
-"System" only truly reads the OS preference on Windows; other platforms fall back to dark.
-
-Why not gpuikit's own default: Gruvbox is a warm brown background with a bright green accent. That palette suits terminals and editors, but on a settings screen full of small CJK text it does two things badly — the warm background makes text look dingy, and the green ends up on the sidebar selection, the primary button fill and all three chart lines at once. `ui::theme::tune` fixes three things:
-
-1. **Re-layers Catppuccin.** gpuikit maps `surface` to mantle (darker than base), so cards would sink into the background. Here it becomes background base < card surface0 < button surface1.
-2. **Inputs get a darker fill and a brighter outline.** gpuikit makes inputs the same colour as the card and distinguishes them by a 1dp outline alone, which is nearly invisible on a screen full of cards.
-3. **Dark themes' outline is lightened by one step**, so 1dp controls hold up.
-
-The primary button is not accent-filled: accent belongs to selection, focus and data, and a solid block of it on a button keeps pulling the eye back. The primary button stands up by contrast instead — light fill with dark text on dark themes, automatically inverted on light ones, with no per-theme branch.
+The primary button is not accent-filled: accent belongs to selection, focus and data, and a solid block of it on a button keeps pulling the eye back. The primary button stands up by contrast instead — light fill with dark text on dark themes, automatically inverted on light ones, with no per-appearance branch.
 
 ## Tray
 
@@ -321,15 +311,15 @@ Set `TUN2PROXY_GUI_NO_ELEVATE=1` to skip elevation and start with the current pr
 
 ### Capturing a window while debugging
 
-Use `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` to ask the window for its pixels; do **not** use `CopyFromScreen`. While debugging the window is often covered by another app, so a screen capture returns that app's pixels — which looks exactly like "the UI never updated" when in fact the wrong window was captured.
+Three things have to be right, because the UI is drawn with Direct2D: call `SetThreadDpiAwarenessContext(-4)` first so the process works in physical pixels (otherwise two screens with different DPI hand you a blurry, scaled image), then `BitBlt` the client area with `CAPTUREBLT` (without it, whatever another window covers comes back empty), and finally inset by `GetWindowRect` to drop the invisible shadow border Windows 11 adds (about 11px left/right, 10px at the bottom).
 
-`GetWindowRect` includes the invisible shadow border Windows 11 adds (about 11px left/right, 10px at the bottom), so inset by that much or desktop pixels leak into the image. Clicks can be delivered with `PostMessage` of `WM_LBUTTONDOWN` / `WM_LBUTTONUP` to the window handle (client-area coordinates), which needs no foreground window.
+Clicks can be delivered with `PostMessage` of `WM_LBUTTONDOWN` / `WM_LBUTTONUP` to the window handle (client-area coordinates), which needs no foreground window. Hover, however, needs a real pointer (`SetCursorPos`), and `WM_MOUSEWHEEL` does not fool nsh's scrolling — to capture a scrolled view, the window really has to be in front and scrolled.
 
 ### Three layout traps
 
-1. **Wrapping text needs `flex_1 + min_w_0`**: without it, inline text is measured at the widest unbreakable word and CJK ends up as a vertical strip of characters. See `setting_row` in `src/ui/widgets.rs`.
-2. **Hand-drawn controls must take `theme.control(size)`**: buttons, icon buttons and badges all size themselves from gpuikit's `ControlScale`; anything drawn by hand should read the same numbers, or the row ends up mismatched. See `primary_button` in `src/ui/widgets.rs`.
-3. **Cards use a single outline**: `bg(surface) + border_1(border) + rounded(0.5rem)`, matching gpuikit's `Card`. Do not wrap a fill in an outer outline box — under a dark theme that leaves a bright rim around every card.
+1. **Anything that should shrink needs a `flex_1` + `overflow_hidden` wrapper**: nsh's `flex_shrink` defaults to 0 (React Native semantics), so long text and long lists push the window open.
+2. **Buttons belong in an `action_row`**: a button dropped into a bare `view()` does not respond — only hit regions registered by the container do.
+3. **Cards use a single outline**: `bg(card) + border(1) + rounded(--radius)`. Do not wrap a fill in an outer outline box — under a dark theme that leaves a bright rim around every card.
 
 ## License
 
