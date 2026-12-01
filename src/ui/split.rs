@@ -22,7 +22,7 @@ use super::icons;
 use super::live::Live;
 use super::state;
 use super::widgets::{
-    action_row, card_head, card_shell, danger_color, direct_color, field, field_wrapped,
+    action_row, card_head, card_shell, centered, danger_color, direct_color, field, field_wrapped,
     ghost_button_icon, ghost_button_maybe_icon, note, note_result, ok_color, primary_button_icon,
     proxy_color, text_area, text_field, toggle, warn_color, Note,
 };
@@ -226,12 +226,12 @@ fn lists_card(ui: SplitUi) -> View {
             field_wrapped(
                 group.label(),
                 Some(hint),
-                toggle(settings.group_enabled(group), move || {
+                centered(toggle(settings.group_enabled(group), move || {
                     let next = !current(ui).group_enabled(group);
                     if state::set_split_group(group, next) {
                         ui.bump();
                     }
-                }),
+                })),
             )
         }))
 }

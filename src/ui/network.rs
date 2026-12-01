@@ -15,8 +15,8 @@ use crate::core::i18n::t;
 use super::icons;
 use super::state;
 use super::widgets::{
-    action_row, card_head, card_shell, field, ghost_button_icon, note_result, primary_button_icon,
-    text_area, text_field, toggle, Note,
+    action_row, card_head, card_shell, centered, field, ghost_button_icon, note_result,
+    primary_button_icon, text_area, text_field, toggle, Note,
 };
 
 /// 这一页的界面状态。
@@ -103,12 +103,12 @@ fn network_card(ui: NetworkUi) -> View {
                 )
                 .to_string(),
             ),
-            toggle(settings.ipv6, move || {
+            centered(toggle(settings.ipv6, move || {
                 let next = !profile(ui).ipv6;
                 if state::set_profile_flag(state::ProfileFlag::Ipv6, next) {
                     ui.bump();
                 }
-            }),
+            })),
         ))
         .child(field(
             t("自动配置系统路由", "Configure system routes"),
@@ -119,12 +119,12 @@ fn network_card(ui: NetworkUi) -> View {
                 )
                 .to_string(),
             ),
-            toggle(settings.setup, move || {
+            centered(toggle(settings.setup, move || {
                 let next = !profile(ui).setup;
                 if state::set_profile_flag(state::ProfileFlag::Setup, next) {
                     ui.bump();
                 }
-            }),
+            })),
         ))
         .child(field(
             t("卸载模式", "Unshare"),
@@ -135,12 +135,12 @@ fn network_card(ui: NetworkUi) -> View {
                 )
                 .to_string(),
             ),
-            toggle(settings.unshare, move || {
+            centered(toggle(settings.unshare, move || {
                 let next = !profile(ui).unshare;
                 if state::set_profile_flag(state::ProfileFlag::Unshare, next) {
                     ui.bump();
                 }
-            }),
+            })),
         ))
 }
 

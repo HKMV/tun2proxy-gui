@@ -90,7 +90,13 @@ pub fn card_shell() -> View {
 }
 
 /// 卡片标题行：标题 + 一句说明 + 右侧动作区。
-pub fn card_head(title: &'static str, hint: Option<String>, actions: impl IntoElement) -> View {
+///
+/// 标题收 `String`：有几处标题带计数（「配置 · 3 套」），数字变了标题就得跟着变，
+/// 而 `&'static str` 只能是字面量。
+pub fn card_head(title: impl Into<SharedString>, hint: Option<String>, actions: impl IntoElement) -> View {
+    // 标题有几种来源（字面量、`tr_format!` 拼出来的 `String`），统一成一份
+    // 可重复读的字符串再交给 `text`。
+    let title: String = title.into().to_string();
     view()
         .flex_row()
         .items_center()
@@ -101,7 +107,7 @@ pub fn card_head(title: &'static str, hint: Option<String>, actions: impl IntoEl
                 .flex_col()
                 .gap_1()
                 .child(
-                    text(title)
+                    text(move || title.clone())
                         .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().card_foreground),
@@ -130,6 +136,16 @@ pub fn field(label: &'static str, hint: Option<String>, control: impl IntoElemen
 /// 截断的单行说明适合短提示，长文案被切一半比换行更难看懂。
 pub fn field_wrapped(label: &'static str, hint: Option<String>, control: impl IntoElement) -> View {
     field_with(label, hint, control, false)
+}
+
+/// 把矮控件（开关这类 20dp 的东西）在控件盒里垂直居中。
+///
+/// [`field`] 的标签列是按控件高度居中的，控件列却是贴顶排的：一个 20dp 的
+/// 开关放进 36dp 的行里，中心比标签高 8dp。同一屏里输入框行已经对齐，开关
+/// 行差这一截看着就是「歪的」。外壳高度取 `CONTROL_H`，下面那句说明也跟着
+/// 落到与其他行相同的位置。
+pub fn centered(control: impl IntoElement) -> View {
+    view().h(px(CONTROL_H)).justify_center().child(control)
 }
 
 fn field_with(
