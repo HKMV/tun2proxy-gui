@@ -168,18 +168,88 @@ pub fn page(ui: ProfileUi, live: Signal<Live>, page_scroll: ElementRef) -> impl 
     // 的滚轮在无信号的副屏上落不下去，下半页只能靠这个位置截。
     effect(move || {
         let _ = ui.editing.get();
+        page_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+        // 首帧布局还没算完，`scroll_to` 到这里会被丢掉；等一帧过去再定位。
         #[cfg(debug_assertions)]
-        let y = debug_scroll_y();
-        #[cfg(not(debug_assertions))]
-        let y = 0.0;
-        page_scroll.scroll_to(Point::new(px(0.0), px(y)), false);
-    });
-    scroll().flex_1().element_ref(&page_scroll).child(dynamic(move || {
-        match ui.editing.get() {
-            Some(index) => editor(ui, index, live).into_element(),
-            None => list(ui, live).into_element(),
+        if debug_scroll_y() > 0.0 {
+            set_timeout(std::time::Duration::from_millis(450), move || {
+                let y = debug_scroll_y();
+                page_scroll.scroll_to(Point::new(px(0.0), px(y)), false);
+            });
         }
-    }))
+    });
+    // 编辑态的「取消 / 保存」固定在滚动区**外面**：四张卡加起来超过一屏，滚到
+    // 「绕过地址」还想保存就得先爬回顶部。列表态这一条不画，所以它在列表里不
+    // 占高度（空 `view()` 撑不出间距，`gap` 只作用在真的有内容的那一侧）。
+    view()
+        .flex_1()
+        .flex_col()
+        .child(dynamic(move || match ui.editing.get() {
+            Some(index) => editor_bar(ui, index).into_element(),
+            None => view().into_element(),
+        }))
+        .child(
+            scroll()
+                .flex_1()
+                .element_ref(&page_scroll)
+                .child(dynamic(move || match ui.editing.get() {
+                    Some(index) => editor(ui, index, live).into_element(),
+                    None => list(ui, live).into_element(),
+                })),
+        )
+}
+
+/// 编辑态顶部那条常驻动作条：改的哪一套 + 取消 / 保存 + 上一次失败的原因。
+///
+/// 标题写在这里而不是卡片里：它得跟着滚动条一起停在原地，用户才知道自己还在
+/// 编辑态；卡片区从「这套配置」开始，一进去就是字段。
+fn editor_bar(ui: ProfileUi, index: usize) -> View {
+    let name = ui
+        .config()
+        .profiles
+        .get(index)
+        .map(|profile| profile.display_name())
+        .unwrap_or_default();
+    view()
+        .flex_col()
+        .gap_2()
+        .pb_4()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text(t("编辑这套配置", "Edit this profile"))
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().card_foreground),
+                        )
+                        .child(
+                            text(tr_format!("正在改「{}」", "Editing “{}”", name))
+                                .text_sm()
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(action_row(vec![
+                    ghost_button(t("取消", "Cancel"), move || end_edit(ui)),
+                    primary_button_icon(icons::CHECK, t("保存", "Save"), move || save(ui, index)),
+                ])),
+        )
+        // 校验失败的结论跟着动作条一起常驻：它在底部的话要滚到最后才看得见，
+        // 用户点完保存只会觉得「没反应」。
+        .child(dynamic(move || match ui.error.get() {
+            Some(error) => text(error)
+                .text_sm()
+                .text_color(move || danger_color())
+                .into_element(),
+            None => view().into_element(),
+        }))
 }
 
 // —— 列表态 ——
@@ -226,18 +296,43 @@ fn list(ui: ProfileUi, live: Signal<Live>) -> View {
                 }
             }),
             ghost_button_icon(icons::COPY, t("复制当前", "Duplicate"), move || {
-                if let Some(index) = state::duplicate_profile() {
-                    ui.bump();
-                    begin_edit(ui, index);
+                match state::duplicate_profile() {
+                    Some(index) => {
+                        ui.bump();
+                        begin_edit(ui, index);
+                    }
+                    // 写盘失败之类：界面上原本什么都没发生，用户只会以为没点上。
+                    None => ui.error.set(Some(
+                        t(
+                            "复制失败，看看日志里的原因",
+                            "Duplicate failed; see the log",
+                        )
+                        .to_string(),
+                    )),
                 }
             }),
             primary_button_icon(icons::PLUS, t("新建", "New"), move || {
-                if let Some(index) = state::add_profile() {
-                    ui.bump();
-                    begin_edit(ui, index);
+                match state::add_profile() {
+                    Some(index) => {
+                        ui.bump();
+                        begin_edit(ui, index);
+                    }
+                    None => ui.error.set(Some(
+                        t("新建失败，看看日志里的原因", "Could not add a profile; see the log")
+                            .to_string(),
+                    )),
                 }
             }),
         ]))
+        // 列表态的动作（新建 / 复制 / 删除 / 切换）都是即时写盘的，没有「保存」
+        // 这一步，所以失败只能在这里说一声。
+        .child(dynamic(move || match ui.error.get() {
+            Some(error) => text(error)
+                .text_sm()
+                .text_color(move || danger_color())
+                .into_element(),
+            None => view().into_element(),
+        }))
         .child(
             view().child(
                 text(tr_format!(
@@ -295,6 +390,14 @@ fn row(ui: ProfileUi, live: Signal<Live>, config: &Config, index: usize) -> View
             .on_press(move || {
                 if state::select_profile(index) {
                     ui.bump();
+                } else {
+                    ui.error.set(Some(
+                        t(
+                            "切换失败，看看日志里的原因",
+                            "Could not switch profile; see the log",
+                        )
+                        .to_string(),
+                    ));
                 }
             });
     }
@@ -387,6 +490,11 @@ fn delete_action(ui: ProfileUi, index: usize, only_one: bool) -> AnyElement {
                         ui.confirm_delete.set(None);
                         if state::remove_profile(index) {
                             ui.bump();
+                        } else {
+                            ui.error.set(Some(
+                                t("删除失败，看看日志里的原因", "Delete failed; see the log")
+                                    .to_string(),
+                            ));
                         }
                     },
                 ))
@@ -510,16 +618,10 @@ fn edit(ui: ProfileUi, change: impl FnOnce(&mut ProfileDraft)) {
     ui.error.set(None);
 }
 
-fn editor(ui: ProfileUi, index: usize, live: Signal<Live>) -> View {
+fn editor(ui: ProfileUi, _index: usize, live: Signal<Live>) -> View {
     let Some(draft) = ui.draft.get() else {
         return card_shell();
     };
-    let config = ui.config();
-    let name = config
-        .profiles
-        .get(index)
-        .map(|profile| profile.display_name())
-        .unwrap_or_default();
     // DNS 模式决定哪两个字段参与（见下面两行的说明）。
     let virtual_dns = draft.dns == DnsMode::Virtual;
 
@@ -527,10 +629,35 @@ fn editor(ui: ProfileUi, index: usize, live: Signal<Live>) -> View {
     // 几张卡之后，「改 DNS」和「改 MTU」在两块地方，标题就是路标。分组也照
     // 参数的实际作用分：名字是可读的标签，代理决定流量去哪，隧道参数决定
     // 网卡怎么起，绕过决定哪些地址不进隧道。
+    //
+    // 「取消 / 保存」与这说明标题不在这里：它们在滚动区外的 [`editor_bar`]。
     view()
         .flex_col()
         .gap_4()
-        .child(identity_card(ui, index, &name))
+        .child(
+            card_shell()
+                .child(card_head(
+                    t("这套配置", "This profile"),
+                    Some(
+                        t(
+                            "名字出现在两个地方：配置列表的每一行，以及仪表盘上的配置下拉框。",
+                            "Shown in the profile list and in the dashboard picker.",
+                        )
+                        .to_string(),
+                    ),
+                    view(),
+                ))
+                .child(field(
+                    t("配置名称", "Profile name"),
+                    Some(t("配置列表里显示的名字", "Shown in the profile list").to_string()),
+                    text_field(
+                        move || ui.draft.get().map(|d| d.name).unwrap_or_default(),
+                        t("例如：公司代理", "e.g. office proxy"),
+                        true,
+                        move |text| edit(ui, |draft| draft.name = text),
+                    ),
+                )),
+        )
         .child(
             card_shell()
                 .child(card_head(
@@ -744,45 +871,31 @@ fn editor(ui: ProfileUi, index: usize, live: Signal<Live>) -> View {
                     t("10.0.0.0/8", "10.0.0.0/8"),
                     132.0,
                     move |text| edit(ui, |draft| draft.bypass = text),
-                )),
+                ))
+                // 例句和「网络与绕过」页共用一份：改的是同一个字段，两处不一样
+                // 就是两套说法。
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1()
+                        .pt_1()
+                        .child(
+                            text(t("写法示例", "Examples"))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().secondary_foreground),
+                        )
+                        .child(
+                            text(t(
+                                "照抄左边一列即可，右边是它代表什么。",
+                                "Copy the left column as-is; the right side explains it.",
+                            ))
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(super::network::examples()),
         )
-}
-
-/// 编辑态第一张卡：这是哪一套、叫什么、以及「取消 / 保存」。
-///
-/// 动作放在卡片头**下面一行**，而不是卡片头的动作区：那一行在页面滚动之后的
-/// 命中区还停在没滚动时的位置，点了没反应。放在内容流里就能一直点得动，而且
-/// 仍在顶部——长表单改一两个字段就能直接保存。
-fn identity_card(ui: ProfileUi, index: usize, name: &str) -> View {
-    card_shell()
-        .child(card_head(
-            t("编辑这套配置", "Edit this profile"),
-            Some(tr_format!("正在改「{}」", "Editing “{}”", name)),
-            view(),
-        ))
-        .child(action_row(vec![
-            ghost_button(t("取消", "Cancel"), move || end_edit(ui)),
-            primary_button_icon(icons::CHECK, t("保存", "Save"), move || save(ui, index)),
-        ]))
-        // 校验失败的结论也放顶部：底部在长表单里要滚到最后才看得见，
-        // 用户点完保存只会觉得「没反应」。
-        .child(dynamic(move || match ui.error.get() {
-            Some(error) => text(error)
-                .text_sm()
-                .text_color(move || danger_color())
-                .into_element(),
-            None => view().into_element(),
-        }))
-        .child(field(
-            t("配置名称", "Profile name"),
-            Some(t("配置列表里显示的名字", "Shown in the profile list").to_string()),
-            text_field(
-                move || ui.draft.get().map(|d| d.name).unwrap_or_default(),
-                t("例如：公司代理", "e.g. office proxy"),
-                true,
-                move |text| edit(ui, |draft| draft.name = text),
-            ),
-        ))
 }
 
 /// 「连通性检测」这一行：按钮 + 上一次的结论，结论就在按钮右边。
@@ -809,13 +922,16 @@ fn probe_field(ui: ProfileUi, live: Signal<Live>) -> View {
                     .get()
                     .map(|draft| draft.proxy_url.trim().to_string())
                     .unwrap_or_default();
-                let running = matches!(probe_of(live, &url), Some(ProbeState::Running));
-                let label = if running {
-                    t("检测中…", "Checking…")
+                let state = probe_of(live, &url);
+                let running = matches!(state, Some(ProbeState::Running));
+                // 图标跟着结论走，和列表行尾那颗按钮一个读法：正在测是转圈，
+                // 测过就换成放大镜「重新检测」的样子（结论本身在右边那句里）。
+                let (markup, label) = if running {
+                    (icons::RELOAD, t("检测中…", "Checking…"))
                 } else {
-                    t("检测", "Check")
+                    (icons::SEARCH, t("检测", "Check"))
                 };
-                ghost_button_maybe_icon(icons::SEARCH, label, !running, move || {
+                ghost_button_maybe_icon(markup, label, !running, move || {
                     if let Some(draft) = ui.draft.get() {
                         state::check_proxy(draft.proxy_url.trim());
                     }

@@ -321,7 +321,10 @@ fn bypass_card(ui: NetworkUi) -> View {
 ///
 /// 单独摆一张表而不是写进输入框：tun2proxy 把整行当地址解析，示例里带 `#`
 /// 注释的话，粘进去就会变成一条解析不出来的地址。
-fn examples() -> View {
+///
+/// 「网络与绕过」页和「代理配置 → 编辑」页共用这一张表：两边改的是同一个字段，
+/// 例句不该有两份。
+pub(crate) fn examples() -> View {
     const EXAMPLES: [(&str, &str, &str); 5] = [
         (
             "192.168.0.0/16",
