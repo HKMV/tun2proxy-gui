@@ -67,10 +67,27 @@ mod imp {
     /// 用 `Local\` 前缀而不是 `Global\`：不同登录会话里各跑一个实例是合理的
     /// （两个用户各自在用），同一个会话里才该只有一个。名字带版本后缀，将来
     /// 真要改这套规则时换个后缀就能和旧版并存，不必先把旧进程杀干净。
-    const MUTEX_NAME: &str = "Local\\tun2proxy-gui-single-instance-v1";
+    ///
+    /// 调试构建再带一个 `-debug` 后缀，另占一个名额：改界面时要拿调试版反复
+    /// 起停截图，而正式版往往正跑着（用户那边的隧道就挂在上面），共用一个名字
+    /// 的话调试版一起来就把自己判成「已经有一个在跑」，转身退出。正式构建
+    /// 用的名字与行为都没变。
+    fn mutex_name() -> &'static str {
+        if cfg!(debug_assertions) {
+            "Local\\tun2proxy-gui-single-instance-v1-debug"
+        } else {
+            "Local\\tun2proxy-gui-single-instance-v1"
+        }
+    }
 
-    /// 事件名字：「有人找我，把窗口叫出来」。
-    const SHOW_EVENT_NAME: &str = "Local\\tun2proxy-gui-show-window-v1";
+    /// 事件名字：「有人找我，把窗口叫出来」。同样按构建分名额，理由同上。
+    fn show_event_name() -> &'static str {
+        if cfg!(debug_assertions) {
+            "Local\\tun2proxy-gui-show-window-v1-debug"
+        } else {
+            "Local\\tun2proxy-gui-show-window-v1"
+        }
+    }
 
     /// 互斥量句柄。进程活着就一直在，退出时由系统回收。
     static GUARD: AtomicIsize = AtomicIsize::new(0);
@@ -87,7 +104,7 @@ mod imp {
         if GUARD.load(Ordering::SeqCst) != 0 {
             return true;
         }
-        let name = wide(OsStr::new(MUTEX_NAME));
+        let name = wide(OsStr::new(mutex_name()));
         // SAFETY: 名字是本模块的常量，已按 UTF-16 + NUL 结尾；`null` 属性表示
         // 默认安全描述符（同用户可访问）。
         let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
@@ -134,7 +151,7 @@ mod imp {
         if SHOW_EVENT.load(Ordering::SeqCst) != 0 {
             return;
         }
-        let name = wide(OsStr::new(SHOW_EVENT_NAME));
+        let name = wide(OsStr::new(show_event_name()));
         // SAFETY: 名字是常量、已 NUL 结尾；`null` 属性表示默认安全描述符。
         let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
         if handle.is_null() {
@@ -155,7 +172,7 @@ mod imp {
         if std::env::args().any(|arg| arg == TAKEOVER_ARG) {
             return false;
         }
-        let name = wide(OsStr::new(SHOW_EVENT_NAME));
+        let name = wide(OsStr::new(show_event_name()));
         // SAFETY: 名字是常量、已 NUL 结尾。
         let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
         if handle.is_null() {
